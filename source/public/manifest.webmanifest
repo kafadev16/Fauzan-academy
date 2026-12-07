@@ -1,0 +1,31 @@
+{
+  "id": "/app/",
+  "name": "Fauzan Academy",
+  "short_name": "Fauzan",
+  "description": "Attendance, classes, payments and news for Fauzan Academy students, parents and coaches.",
+  "lang": "en",
+  "dir": "auto",
+  "start_url": "/app/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#4f0a1d",
+  "theme_color": "#870423",
+  "categories": ["education", "sports", "productivity"],
+  "icons": [
+    { "src": "/assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/assets/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Today's training", "short_name": "Attendance", "description": "Open today's attendance register", "url": "/app/?go=home", "icons": [{ "src": "/assets/shortcut-attendance.png", "sizes": "96x96", "type": "image/png" }] },
+    { "name": "Payments", "short_name": "Payments", "description": "Bills, receipts and slip upload", "url": "/app/?go=pay", "icons": [{ "src": "/assets/shortcut-payments.png", "sizes": "96x96", "type": "image/png" }] }
+  ],
+  "screenshots": [
+    { "src": "/assets/screens/phone-parent.png", "sizes": "390x844", "type": "image/png", "form_factor": "narrow", "label": "Parent portal: family balance and attendance" },
+    { "src": "/assets/screens/phone-coach.png", "sizes": "390x844", "type": "image/png", "form_factor": "narrow", "label": "Coach portal: attendance register" },
+    { "src": "/assets/screens/desktop-admin.png", "sizes": "1280x800", "type": "image/png", "form_factor": "wide", "label": "Admin overview" }
+  ]
+}
