@@ -1,31 +1,38 @@
 import asyncio, re
 from playwright.async_api import async_playwright
 B="http://127.0.0.1:8765"
-CFG='window.FA_CONFIG={supabaseUrl:"http://mock",supabaseAnonKey:"k",loginDomain:"fauzan-academy.app",vapidPublicKey:"",appPath:"/app/",allowDemo:false};'
+CFG='window.FA_CONFIG={supabaseUrl:"http://mock",supabaseAnonKey:"k",loginDomain:"fauzan-academy.app",vapidPublicKey:"",appPath:"/app/",allowDemo:false,selfHostedLibs:true};'
 MOCK=open(__import__('os').path.join(__import__('os').path.dirname(__file__), '..', 'mock-supabase.js')).read()
 warn=[]
 async def setup(pg):
     await pg.route("**/config.js", lambda r: r.fulfill(body=CFG, content_type="application/javascript"))
+    await pg.route("**/vendor/supabase.js", lambda r: r.fulfill(body=MOCK, content_type="application/javascript"))
     await pg.route("**/supabase-js@*/**", lambda r: r.fulfill(body=MOCK, content_type="application/javascript"))
     pg.on("pageerror", lambda e: warn.append("PAGEERROR "+str(e)))
 async def toast(pg, label):
-    await pg.wait_for_timeout(900)
+    await pg.locator("body.busy").wait_for(state="detached", timeout=45000)
+    await pg.locator(".toast").wait_for(state="visible", timeout=10000)
     t = await pg.evaluate("document.querySelector('.toast')?.textContent||''")
     print(f"  {label}: {t}")
     if t.startswith("⚠"): warn.append(label+": "+t)
 async def login(pg, ident):
     await pg.goto(B+"/app/"); await pg.wait_for_timeout(600)
     await pg.fill('form[data-f=login] input[name=id]', ident); await pg.fill('form[data-f=login] input[name=pw]', 'whatever1')
-    await pg.click('form[data-f=login] button[type=submit]'); await pg.wait_for_timeout(1500)
+    await pg.click('form[data-f=login] button[type=submit]')
+    await pg.wait_for_selector("form[data-f=mfa], .side, .bnav", state="attached", timeout=15000)
     if await pg.query_selector('form[data-f=mfa]'):
         print("  2-step screen:", await pg.inner_text('.formside h1'))
-        await pg.fill('form[data-f=mfa] input[name=code]', '123456'); await pg.click('form[data-f=mfa] button[type=submit]'); await pg.wait_for_timeout(1500)
+        await pg.fill('form[data-f=mfa] input[name=code]', '123456'); await pg.click('form[data-f=mfa] button[type=submit]')
+        await pg.wait_for_selector(".side, .bnav", state="attached", timeout=15000)
+        await pg.locator("form[data-f=mfa]").wait_for(state="detached", timeout=15000)
     err = await pg.evaluate("document.querySelector('.banner.c-bad')?.textContent||''")
     if err: warn.append(f"login {ident}: {err}")
     print("login", ident, "->", await pg.evaluate("document.querySelector('.t, .a-top h2')?.textContent||'(login page)'"))
 async def logout(pg):
     await pg.click("[data-a=account]"); await pg.click(".dialog [data-a=logout]"); await pg.wait_for_timeout(600)
-async def modal_submit(pg): await pg.click('.dialog button[type=submit]')
+async def modal_submit(pg):
+    await pg.click('.dialog button[type=submit]')
+    await pg.locator("#modal").wait_for(state="hidden", timeout=45000)
 async def nav(pg, v): await pg.click(f'.side [data-v={v}]'); await pg.wait_for_timeout(500)
 async def main():
     async with async_playwright() as p:

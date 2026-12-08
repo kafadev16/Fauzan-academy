@@ -30,7 +30,7 @@ Deno.serve(async (req) => {
     const { data: { user } } = await caller.auth.getUser();
     if (!user) return json({ error: "Please sign in again" }, 401);
     const { data: isAdmin } = await caller.rpc("is_admin");
-    if (!isAdmin) return json({ error: "Only administrators (signed in with 2-step verification) can manage logins" }, 403);
+    if (!isAdmin) return json({ error: "Only administrators can manage logins" }, 403);
 
     const admin = createClient(url, service, { auth: { persistSession: false } });
     const { data: me } = await admin.from("profiles").select("full_name").eq("id", user.id).single();

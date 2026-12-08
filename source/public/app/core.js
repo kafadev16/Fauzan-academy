@@ -19,8 +19,11 @@ function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let
 function seed() {
   const r = rng(11), T = todayStr(), M = monOf(T);
   const programs = [
-    { id: "P1", name: "Football", icon: "ball" }, { id: "P2", name: "Handball", icon: "hb" },
-    { id: "P3", name: "Swimming", icon: "swim" }, { id: "P4", name: "Athletics", icon: "run" }, { id: "P5", name: "Wellness", icon: "well" }];
+    { id: "P1", name: "Football", icon: "ball", active: true, website_visible: true, website_description: "Technique, tactics and match play in age-group squads.", website_age_range: "6 – 17 yrs", website_features: ["Ball mastery and first touch", "Positional play and small-sided games", "Weekend friendly matches"] },
+    { id: "P2", name: "Handball", icon: "hb", active: true, website_visible: true, website_description: "Fast, physical team play — passing, jumping shots and defence.", website_age_range: "9 – 18 yrs", website_features: ["Passing, dribbling and jump shots", "Boys' and girls' squads", "League and tournament matches"] },
+    { id: "P3", name: "Swimming", icon: "swim", active: true, website_visible: true, website_description: "Learn-to-swim through to competitive stroke training.", website_age_range: "5 – 16 yrs", website_features: ["Water safety for beginners", "All four competitive strokes", "Gala and time-trial preparation"] },
+    { id: "P4", name: "Athletics", icon: "run", active: true, website_visible: true, website_description: "Sprints, distance, jumps and throws with fitness testing.", website_age_range: "8 – 18 yrs", website_features: ["Sprint and running technique", "Jumps and throws", "Termly fitness testing"] },
+    { id: "P5", name: "Wellness", icon: "well", active: true, website_visible: true, website_description: "Stretching, mobility, nutrition and healthy habits for every athlete.", website_age_range: "All ages", website_features: ["Yoga-based stretching and mobility", "Injury prevention and recovery", "Nutrition and healthy-living talks"] }];
   const coaches = [
     { id: "C1", name: "Hassan Rasheed", phone: "+960 700 0001", email: "hassan@fauzan.academy", joined: "2019-03-01", status: "Active", quals: ["Licensed football coach", "First aid certified"] },
     { id: "C2", name: "Shifa Ibrahim", phone: "+960 700 0002", email: "shifa@fauzan.academy", joined: "2021-06-10", status: "Active", quals: ["Level 2 handball coach", "Sports science diploma"] },

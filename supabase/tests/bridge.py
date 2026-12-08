@@ -91,11 +91,6 @@ def rpc(q, uid):
 def edge(q, uid):
     """Mirrors supabase/functions/admin-users for tests: create a login and link it."""
     b = q["body"]
-    if q.get("name") == "register":   # mirrors functions/register: bot trap, then the validated, rate-limited database function
-        if b.get("website"): return {"data": {"ok": True}}
-        p = {k: b.get(k) for k in ["student_name","dob","gender","program","parent_name","phone","email","notes","photo_consent"]}
-        _, err = run(f"select public.submit_registration({lit(p)}::jsonb, '127.0.0.1'); select '1'", None, "service_role")
-        return {"data": {"error": err}} if err else {"data": {"ok": True}}
     role, _ = run("select to_json(role) from profiles where id = " + lit(uid), "00000000-0000-0000-0000-000000000000", "postgres") if False else (None, None)
     me, err = run("select to_json(public.is_admin())", uid, aal=q.get("aal"))
     if not me: return {"data": {"error": "Only administrators can manage logins"}}

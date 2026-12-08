@@ -15,8 +15,7 @@ source/public/            ← the readable source code you edit
 tools/build.py            ← turns source/public into public/ after you make changes
 supabase/
   schema.sql              ← database, security rules, billing, server functions
-  functions/admin-users   ← creates logins (admins only, 2-step verified)
-  functions/register      ← the only way website applications get in (bot check + limits)
+  functions/admin-users   ← creates logins (administrators only)
   functions/push          ← optional phone push notifications
   tests/                  ← automated security and flow tests
 ```
@@ -37,12 +36,11 @@ supabase/
 | Parent | own family, own children, their attendance, classes, coach and payments |
 | Student | own profile and attendance |
 | Coach | own classes, those students and own hours. Can't edit records or see parents or money |
-| Admin | everything, but only after 2-step verification |
+| Admin | everything, after password sign-in |
 
-**Admins need 2-step verification.**
-- A password alone opens nothing.
-- Every admin action also needs a 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator or Authy).
-- The database itself checks for this, so a stolen admin password is not enough.
+**Admin access**
+- Administrators sign in with email and password.
+- Database role checks control access; stronger account security (for example, provider-level MFA) can still be enabled separately.
 
 **Money and records can't be faked.**
 - Parents can only upload a slip marked "Pending". Only an admin can verify it.
@@ -51,8 +49,8 @@ supabase/
 - Every important change goes into an audit log.
 
 **Registration spam is blocked.**
-- Website applications go through a protected server function with a hidden bot trap and an optional Cloudflare Turnstile check ("I'm not a robot").
-- It allows at most 5 applications per hour from one connection and 60 per hour in total.
+- Website applications use a validated database function; the table itself stays private.
+- It allows at most 5 applications per phone number and 60 total per hour.
 - Every field is checked.
 
 **Logins are hard to break.**
@@ -78,8 +76,8 @@ supabase/
 **Secret keys never reach the browser.** The master (`service_role`) key exists only inside Supabase server functions. `config.js` contains only the public "anon" key, which on its own can open nothing except the public website bundle.
 
 **Checked by tests.**
-- 158 database checks cover every role, the billing rules and the protections.
-- A browser "attack" suite runs as a signed-in parent with the developer console open. It tries to read finances, approve their own payment, make themselves admin and change discounts. It also spams the registration form and enters wrong 2-step codes. All of it is blocked.
+- 170 database checks cover every role, the billing rules and the protections.
+- A browser "attack" suite runs as a signed-in parent with the developer console open. It tries to read finances, approve their own payment, make themselves admin and change discounts. It also spams the registration form. All unauthorized actions are blocked.
 
 > No system is "unhackable". The settings below close the remaining doors, and most real-world break-ins come through stolen passwords and phishing, so the checklist matters.
 
@@ -95,8 +93,6 @@ supabase/
 Under **Authentication → Sign In / Providers → Email**:
 - Turn **off** "Allow new users to sign up".
 - Set the minimum password length to **10** and require **letters and digits**.
-
-Under **Authentication → Multi-Factor**: make sure **TOTP (authenticator app)** is enabled. It is on by default.
 
 Under **Authentication → Attack Protection**:
 - Turn on **CAPTCHA protection** → **Cloudflare Turnstile**.
@@ -116,17 +112,19 @@ Under **Authentication → URL Configuration**:
    insert into profiles (id, role, full_name, email)
    select id, 'admin', 'Your Name', email from auth.users where email = 'you@example.com';
    ```
-3. When you first sign in to the app, it shows a QR code. Scan it with your authenticator app and enter the 6-digit code. From then on, every admin sign-in asks for a code.
-4. **Create a second administrator** (App logins → Add administrator) in case a phone is lost. If one is lost anyway, the other admin can reset that person's 2-step verification from the Supabase dashboard: **Authentication → Users →** the user **→ remove MFA factor**.
+3. Sign in with the email and password. Two-factor authentication is not required by the app.
+4. **Create a second administrator** (App logins → Add administrator) in case the first account is unavailable.
 
 ### 4. Install the server functions
 Go to **Edge Functions → Deploy a new function → Via Editor**, once for each:
 - `admin-users`: paste `supabase/functions/admin-users/index.ts`
-- `register`: paste `supabase/functions/register/index.ts`
+
+This function uses Deno. For local editing in VS Code, install the recommended Deno extension; this workspace enables it only for `supabase/functions`.
+
+Public registration does not need an Edge Function. It calls the `submit_registration` database function directly; rerun `supabase/schema.sql` before deploying the updated website.
 
 Under **Edge Functions → Secrets**, add:
 - `ALLOWED_ORIGIN` = `https://your-domain`. This means only your website can call these functions.
-- `TURNSTILE_SECRET` = your Turnstile secret key. This turns on the bot check for registrations.
 - Optional: `LOGIN_DOMAIN`, if you change `loginDomain` in `config.js`.
 
 ### 5. Connect the app
@@ -146,19 +144,33 @@ At **vercel.com**, go to **Add New → Project**. Set the root directory to `pub
 ### 7. First steps in the admin portal
 1. **Settings:** academy details.
 2. Add **Coaches**, then classes under **Programs & classes**.
+   - Use **Remove** to archive a program from the public website or stop generating sessions for a class. These actions keep existing students, sessions and history; use **Restore** to undo them.
+   - After deploying this update to an existing Supabase project, run `supabase/schema.sql` again so the database also blocks creating sessions for removed classes.
 3. Add **Parents** and **Students**, or approve **Registrations**.
 4. Create **App logins**:
    - With an email, the person gets an invitation to set their own password.
    - Without email, set a starting password and give it to them privately.
 5. **Website:** four tabs.
-   - **Home page:** cover name, slogan, mission, button text, values line, and an announcement banner that hides itself after a date you choose.
+   - **Home page:** cover name, slogan, mission, button text, values line, announcement banner, and editable headings and introductory text for homepage sections.
    - **Look & layout:** colour theme, which sections show and in what order, gallery slideshow speed.
    - **Contact & social:** opening hours, Google Maps link, social media links, footer text. Only real links to those services are accepted.
-   - **Content:** events, news, gallery and more.
+   - **Content:** events, news, achievements, history, coaches, sponsors, gallery, values and programs. Edit each item and use **Show** or **Hide** to control whether it appears on the public website. Program descriptions, age ranges and features are stored with the database program; schedule details come from its active classes.
 
-   Only add gallery photos of children whose parents gave consent; the registration form records this choice.
+   Published coach cards use the coach's profile photo unless a separate website image is uploaded for that card.
+   All public lists are read from their database tables; the website does not substitute sample records when Supabase is configured. Only add gallery photos of children whose parents gave consent; the registration form records this choice.
+   When website or program fields or photo-access rules change in `supabase/schema.sql`, rerun the updated script in Supabase SQL Editor so those database fields, public photo access and website functions are installed.
+
 6. **Profile photos:** tap the camera on any picture. Admins can change every child's and coach's photo. Coaches can change photos of children in their own classes (**Students** tab), and the parent is told. Photos are resized and cleaned of hidden location data before upload.
 7. **Payment slips:** in **Payments**, **View slip** opens the slip next to the payment details, with rotate and zoom. You can verify or reject from the same window.
+
+### Adding sponsors to the website
+Add sponsors in the admin app, not in the code:
+1. Open **Website → Content → Sponsors**.
+2. Click **Add sponsor** and enter the sponsor name, level (in **Category**, for example *Main sponsor*, *Gold partner* or *Supporter*), and display order. Lower order numbers appear first.
+3. Upload the sponsor's logo if available. Without one, the card displays the sponsor's initials. Leave **Show on the website** ticked, then click **Save**.
+4. Refresh the public home page. Published sponsors appear as cards in the **Our sponsors** band. Use **Edit** to change a sponsor, **Delete** to remove it, or untick **Show on the website** to hide it.
+
+To hide the whole sponsors band, go to **Website → Look & layout → Sections** and untick **Sponsors banner**. Sample sponsors appear only in demo mode; the live website shows sponsors you add.
 
 **Keeping schedules filled:** press **Generate sessions (8 weeks)** once a month, or run this once in the SQL Editor:
 ```sql
@@ -301,7 +313,7 @@ New photos posted on the academy's Facebook page are copied into the website gal
    - copy the `access_token` shown next to the academy page. This **Page token** normally doesn't expire. It stops working only if you change your Facebook password or are removed as page admin; if that happens, repeat these steps.
 
 **Install:**
-1. Deploy `supabase/functions/fb-sync/index.ts` as an Edge Function named `fb-sync`, with "Verify JWT" **off**. The function checks the caller itself: either the scheduled job's secret or a signed-in administrator with 2-step verification.
+1. Deploy `supabase/functions/fb-sync/index.ts` as an Edge Function named `fb-sync`, with "Verify JWT" **off**. The function checks the caller itself: either the scheduled job's secret or a signed-in administrator.
 2. Add the secrets:
    - `FB_PAGE_TOKEN` = the Page token
    - `CRON_SECRET` = the same long random text as `SMS_CRON_SECRET`, or a new one
@@ -329,12 +341,11 @@ If the card shows **"Last sync failed"**, the message comes from Facebook. *Sess
 
 ## Go-live security checklist
 - [ ] Sign-ups turned off, password rule set to 10+ characters with letters and digits
-- [ ] CAPTCHA (Turnstile) on in Supabase, site key in `config.js`, `TURNSTILE_SECRET` set
+- [ ] CAPTCHA (Turnstile) on in Supabase Auth and site key in `config.js` (if using sign-in CAPTCHA)
 - [ ] `ALLOWED_ORIGIN` set to your exact domain
 - [ ] `allowDemo: false` in `config.js`
 - [ ] Only the **anon** key in `config.js`. The `service_role` key is never pasted anywhere else.
 - [ ] Your **Supabase account** (the dashboard login) has 2-step verification on: Account → Security
-- [ ] Two administrators, each with 2-step verification set up
 - [ ] Your **Vercel** and **domain registrar** accounts have 2-step verification on
 - [ ] Code libraries served from your own site: run `python3 tools/vendor_libs.py` once on a computer with internet, then deploy `public/` (see below)
 - [ ] Supabase **Pro plan** (see *Keeping it running*): free projects pause when idle and have no daily backups
@@ -342,7 +353,7 @@ If the card shows **"Last sync failed"**, the message comes from Facebook. *Sess
 - [ ] Monthly: check **Audit history** and **App logins**. Suspend people who left by setting the parent or coach to Suspended/Inactive. Remove their login under Authentication → Users.
 - [ ] If Facebook sync is used: approval left on unless the album is checked, and the Page token is only in Supabase secrets
 - [ ] If SMS is used: `SMS_CRON_SECRET` is long and random, the monthly SMS limit is set, and Verify JWT is off only for `sms-send`
-- [ ] Never share passwords or 2-step codes by chat. The academy will never ask for a code.
+- [ ] Never share passwords by chat. The academy will never ask for a password.
 
 **Serving the code libraries from your own site.** The app uses three well-known libraries: the Supabase database client, jsPDF for PDFs and SheetJS for Excel. Out of the box they load from public CDNs (jsDelivr, cdnjs). Run this once:
 ```
@@ -379,7 +390,7 @@ The load-test scripts are in `supabase/tests/load/`.
 - **Security checks:** worked out once per request, not once per row, so pages stay fast as numbers grow.
 - **Data the admin app downloads:** the current month and 4 before it. Twelve-month report totals and every balance are added up by the database, so the browser never has to download years of records.
 - **Retries:** a dropped connection or a busy server is retried automatically. If something unexpected fails, the person sees a clear message and the screen keeps working; nothing freezes.
-- **Nightly housekeeping** (part of the daily job): removes notifications already read after 6 months, all notifications after 13 months, the SMS log after 13 months, bot-check records after a week, and the audit history after 3 years. Payments, charges, attendance and receipts are never removed.
+- **Nightly housekeeping** (part of the daily job): removes notifications already read after 6 months, all notifications after 13 months, the SMS log after 13 months, legacy registration-attempt records after a week, and the audit history after 3 years. Payments, charges, attendance and receipts are never removed.
 - **Double charging is impossible:** one attendance record per student per session (enforced by the database), and each session keeps its fee from the day it was created.
 - **Running numbers:** student IDs and receipt numbers keep counting correctly past STU-999 and RCP-9999.
 - **The website and app files:** served from Vercel's global network, which handles traffic spikes without any setup.
@@ -419,6 +430,6 @@ The website must be on **https** (Vercel does this automatically) for installing
 - **SMS language:** messages are sent in English. Dhivehi SMS (Thaana) uses Unicode, and each message would then hold about 70 characters instead of 160, which costs more.
 
 ## For developers: tests
-- **Database:** `00_supabase_stub.sql` + `schema.sql` + `01_role_tests.sql` on Postgres 15+ (118 checks).
+- **Database:** `00_supabase_stub.sql` + `schema.sql` + `01_role_tests.sql` on Postgres 15+ (170 checks).
 - **Load test:** `tests/load/seed_big.sql` (large academy), then `timing.sql` and `writes.sql` show how long each role's queries take.
 - **Browser:** `tests/browser/live_flow.py`, `live_absences.py`, `live_import.py`, `live_remove.py`, `live_photos_slips.py` and `attacks.py` run the real screens against that database through `bridge.py` + `mock-supabase.js`, with the production security headers applied.

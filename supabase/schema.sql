@@ -22,8 +22,16 @@ create table if not exists public.profiles (
 create table if not exists public.programs (
   id uuid primary key default gen_random_uuid(),
   name text not null unique, icon text default 'ball', active boolean not null default true,
+  website_visible boolean not null default true,
+  website_description text not null default '',
+  website_age_range text not null default '',
+  website_features text[] not null default '{}',
   created_at timestamptz not null default now()
 );
+alter table public.programs add column if not exists website_visible boolean not null default true;
+alter table public.programs add column if not exists website_description text not null default '';
+alter table public.programs add column if not exists website_age_range text not null default '';
+alter table public.programs add column if not exists website_features text[] not null default '{}';
 
 create table if not exists public.coaches (
   id uuid primary key default gen_random_uuid(),
@@ -200,11 +208,15 @@ create index if not exists sms_queue_pending on public.sms_queue(status, send_af
 
 create table if not exists public.site_items (
   id uuid primary key default gen_random_uuid(),
-  kind text not null check (kind in ('event','post','achievement','sponsor','gallery','history','coach')),
+  kind text not null check (kind in ('event','post','achievement','sponsor','gallery','history','coach','value')),
   title text not null, body text, date date, category text, image_path text,
   sort int not null default 0, published boolean not null default true,
   created_at timestamptz not null default now()
 );
+alter table public.site_items drop constraint if exists site_items_kind_check;
+alter table public.site_items add constraint site_items_kind_check
+  check (kind in ('event','post','achievement','sponsor','gallery','history','coach','value'));
+alter table public.site_items add column if not exists coach_id uuid references public.coaches(id) on delete set null;
 
 -- Facebook page photo sync (filled by the fb-sync server function)
 alter table public.site_items add column if not exists fb_id text;
@@ -241,10 +253,8 @@ create index if not exists payments_created_idx on public.payments(created_at de
 -- ---------- who am I ----------
 create or replace function public.my_role() returns text language sql stable security definer set search_path = public
 as $$ select role from profiles where id = auth.uid() $$;
--- Administrators only count as administrators after 2-step verification (authenticator app) in this session.
 create or replace function public.is_admin() returns boolean language sql stable security definer set search_path = public
-as $$ select coalesce((select role = 'admin' from profiles where id = auth.uid()), false)
-         and coalesce(auth.jwt() ->> 'aal', 'aal1') = 'aal2' $$;
+         as $$ select coalesce((select role = 'admin' from profiles where id = auth.uid()), false) $$;
 create or replace function public.my_coach_id() returns uuid language sql stable security definer set search_path = public
 as $$ select id from coaches where profile_id = auth.uid() $$;
 create or replace function public.my_parent_id() returns uuid language sql stable security definer set search_path = public
@@ -280,6 +290,12 @@ begin
   return parts[1] ~ '^[0-9a-f-]{36}$' and can_see_student(parts[1]::uuid);
 exception when others then return false;
 end $$;
+create or replace function public.public_coach_photo_visible(p text) returns boolean language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from coaches c join site_items si on si.coach_id = c.id
+    where si.kind = 'coach' and si.published and si.image_path is null and c.photo_path = p
+  )
+$$;
 -- A coach sets their own profile photo (after uploading it to their own folder).
 create or replace function public.set_my_photo(p_path text) returns void language plpgsql security definer set search_path = public as $$
 begin
@@ -574,14 +590,52 @@ begin
   select coalesce(array_agg(x order by n), '{}') into ord from (select distinct on (x) x, n from jsonb_array_elements_text(case when jsonb_typeof(p->'order') = 'array' then p->'order' else '[]' end) with ordinality a(x, n) where x = any(secs) order by x, n) z;
   foreach k in array secs loop if not k = any(ord) then ord := ord || k; end if; end loop;
   return jsonb_build_object(
-    'slogan', left(trim(coalesce(p->>'slogan', '')), 80),
-    'mission', left(trim(coalesce(p->>'mission', '')), 400),
+    'slogan', left(trim(coalesce(p->>'slogan', 'Let''s bring the best in you')), 80),
+    'mission', left(trim(coalesce(p->>'mission', 'Expert coaching, a safe place to grow and a clear path to competitive success.')), 400),
     'banner', left(trim(coalesce(p->>'banner', '')), 90),
     'banner_until', case when coalesce(p->>'banner_until', '') ~ '^\d{4}-\d{2}-\d{2}$' then p->>'banner_until' else null end,
     'enrollment', coalesce((p->>'enrollment')::boolean, true),
-    'title1', left(trim(coalesce(p->>'title1', '')), 24), 'title2', left(trim(coalesce(p->>'title2', '')), 24),
-    'cta', left(trim(coalesce(p->>'cta', '')), 24), 'cta2', left(trim(coalesce(p->>'cta2', '')), 24),
-    'values', left(trim(coalesce(p->>'values', '')), 120),
+    'title1', left(trim(coalesce(p->>'title1', 'Fauzan')), 24), 'title2', left(trim(coalesce(p->>'title2', 'Academy')), 24),
+    'cta', left(trim(coalesce(p->>'cta', 'Enroll now')), 24), 'cta2', left(trim(coalesce(p->>'cta2', 'View programs')), 24),
+    'values', left(trim(coalesce(p->>'values', 'Discipline · Teamwork · Confidence · Fitness · Excellence')), 120),
+    'copy', jsonb_build_object(
+      'sponsors_title', left(trim(coalesce(p->'copy'->>'sponsors_title', 'Our sponsors')), 80),
+      'sponsors_intro', left(trim(coalesce(p->'copy'->>'sponsors_intro', 'Partners who make our programs possible. Interested in sponsoring? Get in touch.')), 300),
+      'about_title', left(trim(coalesce(p->'copy'->>'about_title', 'About us')), 80),
+      'about_body', left(trim(coalesce(p->'copy'->>'about_body', 'Fauzan Academy is a community sports academy for boys and girls. We combine structured skill training, fitness and character education so every student grows stronger and more confident.')), 700),
+      'about_note', left(trim(coalesce(p->'copy'->>'about_note', 'Training groups are organized by age and level, with progress updates for every student.')), 400),
+      'vision_title', left(trim(coalesce(p->'copy'->>'vision_title', 'Our vision')), 80),
+      'vision_body', left(trim(coalesce(p->'copy'->>'vision_body', 'To be a trusted home for young athletes, known for discipline, sportsmanship and champions who give back.')), 400),
+      'founded_year', left(trim(coalesce(p->'copy'->>'founded_year', '')), 4),
+      'programs_title', left(trim(coalesce(p->'copy'->>'programs_title', 'Programs')), 80),
+      'programs_intro', left(trim(coalesce(p->'copy'->>'programs_intro', 'Explore our sports programs and training schedules.')), 300),
+      'events_title', left(trim(coalesce(p->'copy'->>'events_title', 'Upcoming events')), 80),
+      'events_intro', left(trim(coalesce(p->'copy'->>'events_intro', 'Competitions, camps and special days on the academy calendar.')), 300),
+      'history_title', left(trim(coalesce(p->'copy'->>'history_title', 'Our history')), 80),
+      'history_intro', left(trim(coalesce(p->'copy'->>'history_intro', 'The milestones that shaped our academy.')), 300),
+      'achievements_title', left(trim(coalesce(p->'copy'->>'achievements_title', 'Achievements')), 80),
+      'achievements_intro', left(trim(coalesce(p->'copy'->>'achievements_intro', 'Trophies, medals and the students who earned them.')), 300),
+      'coaches_title', left(trim(coalesce(p->'copy'->>'coaches_title', 'Our coaches')), 80),
+      'coaches_intro', left(trim(coalesce(p->'copy'->>'coaches_intro', 'Meet the coaches who guide our athletes.')), 300),
+      'feed_title', left(trim(coalesce(p->'copy'->>'feed_title', 'Live feed')), 80),
+      'feed_intro', left(trim(coalesce(p->'copy'->>'feed_intro', 'News, announcements and training updates from the academy.')), 300),
+      'gallery_title', left(trim(coalesce(p->'copy'->>'gallery_title', 'Gallery')), 80),
+      'gallery_intro', left(trim(coalesce(p->'copy'->>'gallery_intro', 'Moments from training, matches and camps.')), 300),
+      'contact_title', left(trim(coalesce(p->'copy'->>'contact_title', 'Contact us')), 80),
+      'contact_intro', left(trim(coalesce(p->'copy'->>'contact_intro', 'Questions about programs, fees or trials? Reach out to the academy.')), 300),
+      'register_title', left(trim(coalesce(p->'copy'->>'register_title', 'Student registration')), 80),
+      'register_intro', left(trim(coalesce(p->'copy'->>'register_intro', 'Apply online in a few minutes. Our team reviews every application and contacts the parent or guardian.')), 400),
+      'register_step1', left(trim(coalesce(p->'copy'->>'register_step1', 'Fill in the student and parent details.')), 200),
+      'register_step2', left(trim(coalesce(p->'copy'->>'register_step2', 'We call you within 3 working days to book a free trial session.')), 200),
+      'register_step3', left(trim(coalesce(p->'copy'->>'register_step3', 'After the trial, complete fees and receive your training kit.')), 200),
+      'registration_closed_title', left(trim(coalesce(p->'copy'->>'registration_closed_title', 'Registration is closed right now')), 80),
+      'registration_closed_intro', left(trim(coalesce(p->'copy'->>'registration_closed_intro', 'Please contact the academy to join the waiting list.')), 300),
+      'enrollment_notice', left(trim(coalesce(p->'copy'->>'enrollment_notice', 'Enrollment open for the new season')), 100)),
+    'medals', jsonb_build_object(
+      'trophies', greatest(0, coalesce(nullif(left(regexp_replace(coalesce(p->'medals'->>'trophies', ''), '\D', '', 'g'), 4), '')::int, 0)),
+      'gold', greatest(0, coalesce(nullif(left(regexp_replace(coalesce(p->'medals'->>'gold', ''), '\D', '', 'g'), 4), '')::int, 0)),
+      'silver', greatest(0, coalesce(nullif(left(regexp_replace(coalesce(p->'medals'->>'silver', ''), '\D', '', 'g'), 4), '')::int, 0)),
+      'bronze', greatest(0, coalesce(nullif(left(regexp_replace(coalesce(p->'medals'->>'bronze', ''), '\D', '', 'g'), 4), '')::int, 0))),
     'theme', case when t ~ '^#[0-9a-f]{6}$' then t else '#a10c2f' end,
     'sections', shown, 'order', to_jsonb(ord),
     'show_intro', coalesce((p->>'show_intro')::boolean, true),
@@ -825,6 +879,7 @@ declare c classes; i int; n int := 0;
 begin
   if not is_admin() then raise exception 'Only administrators can create sessions'; end if;
   select * into c from classes where id = p_class; if not found then raise exception 'Class not found'; end if;
+  if not c.active then raise exception 'This class has been removed'; end if;
   for i in 0..greatest(0, least(p_repeat, 52)) loop
     insert into sessions(class_id, date, start_time, end_time, location, rate, coach_id, note)
     values (c.id, p_date + i * 7, p_start, p_end, coalesce(nullif(p_location, ''), c.location), c.fee, c.coach_id, 'Extra session') on conflict do nothing;
@@ -1108,33 +1163,46 @@ create or replace function public.get_public_site() returns json language sql st
   select json_build_object(
     'academy', (select jsonb_build_object('name', academy->>'name', 'phone', academy->>'phone', 'whatsapp', academy->>'whatsapp', 'email', academy->>'email', 'address', academy->>'address') from settings where id = 1),
     'website', (select clean_website(website) || jsonb_build_object('banner', case when (website->>'banner_until') ~ '^\d{4}-\d{2}-\d{2}$' and (website->>'banner_until')::date < (now() at time zone 'Indian/Maldives')::date then '' else left(coalesce(website->>'banner', ''), 90) end) from settings where id = 1),
-    'programs', (select coalesce(json_agg(json_build_object('name', p.name,
+    'programs', (select coalesce(json_agg(json_build_object('name', p.name, 'icon', p.icon,
+                    'description', p.website_description, 'age_range', p.website_age_range, 'features', p.website_features,
                     'schedule', (select coalesce(json_agg(json_build_object('days', k.days, 'start', to_char(k.start_time, 'HH24:MI'), 'end', to_char(k.end_time, 'HH24:MI'))), '[]') from classes k where k.program_id = p.id and k.active))), '[]')
-                 from programs p where p.active),
-    'items', (select coalesce(json_agg(json_build_object('kind', kind, 'title', title, 'body', body, 'date', date, 'category', category, 'image_path', image_path) order by sort, date desc), '[]')
-              from site_items where published),
+                 from programs p where p.active and p.website_visible),
+    'items', (select coalesce(json_agg(json_build_object('kind', si.kind, 'title', coalesce(c.name, si.title), 'body', case when c.id is not null then array_to_string(c.quals, E'\n') else si.body end, 'date', si.date, 'category', si.category, 'image_path', si.image_path,
+                    'photo_path', case when si.kind = 'coach' and si.image_path is null then c.photo_path else null end) order by si.sort, si.date desc), '[]')
+              from site_items si left join coaches c on si.kind = 'coach' and c.id = si.coach_id where si.published),
     'stats', json_build_object('students', (select count(*) from students where status = 'Active'), 'coaches', (select count(*) from coaches where status = 'Active'),
-                               'programs', (select count(*) from programs where active), 'achievements', (select count(*) from site_items where kind = 'achievement' and published)))
+                               'programs', (select count(*) from programs where active and website_visible), 'achievements', (select count(*) from site_items where kind = 'achievement' and published)))
 $$;
 
 create table if not exists public.registration_attempts (id bigint generated always as identity primary key, ip text, at timestamptz not null default now());
 create index if not exists registration_attempts_at on public.registration_attempts(at);
+create index if not exists registrations_created_at_idx on public.registrations(created_at);
 
--- Called only by the 'register' server function (service role), after its bot check.
-create or replace function public.submit_registration(p jsonb, p_ip text) returns void language plpgsql security definer set search_path = public as $$
-declare clean text;
+drop function if exists public.submit_registration(jsonb, text);
+
+-- Public callers can submit applications through this function, but cannot access the table directly.
+create or replace function public.submit_registration(p jsonb) returns void language plpgsql security definer set search_path = public as $$
+declare clean text; student_dob date;
 begin
-  delete from registration_attempts where at < now() - interval '1 day';
-  if (select count(*) from registration_attempts where ip = p_ip and at > now() - interval '1 hour') >= 5 then raise exception 'Too many applications from this connection. Please try again later.'; end if;
-  if (select count(*) from registrations where created_at > now() - interval '1 hour') >= 60 then raise exception 'The registration form is busy. Please try again later.'; end if;
-  insert into registration_attempts(ip) values (p_ip);
+  if p is null or jsonb_typeof(p) <> 'object' or octet_length(p::text) > 10000 then raise exception 'Invalid application'; end if;
+  if jsonb_typeof(p->'student_name') is distinct from 'string' or jsonb_typeof(p->'parent_name') is distinct from 'string' or jsonb_typeof(p->'phone') is distinct from 'string' then raise exception 'Invalid application'; end if;
+  if (p ? 'dob' and jsonb_typeof(p->'dob') not in ('string', 'null'))
+    or (p ? 'gender' and jsonb_typeof(p->'gender') not in ('string', 'null'))
+    or (p ? 'program' and jsonb_typeof(p->'program') not in ('string', 'null'))
+    or (p ? 'email' and jsonb_typeof(p->'email') not in ('string', 'null'))
+    or (p ? 'notes' and jsonb_typeof(p->'notes') not in ('string', 'null'))
+    or (p ? 'photo_consent' and jsonb_typeof(p->'photo_consent') not in ('boolean', 'null')) then raise exception 'Invalid application'; end if;
   clean := regexp_replace(coalesce(p->>'phone', ''), '\D', '', 'g');
   if length(trim(coalesce(p->>'student_name', ''))) not between 2 and 100 or length(trim(coalesce(p->>'parent_name', ''))) not between 2 and 100 then raise exception 'Please enter the student and parent names'; end if;
   if length(clean) not between 7 and 15 then raise exception 'Please enter a valid phone number'; end if;
   if coalesce(p->>'email', '') <> '' and (length(p->>'email') > 120 or p->>'email' !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$') then raise exception 'Please enter a valid email'; end if;
-  if coalesce(p->>'dob', '') <> '' and ((p->>'dob')::date < fa_today() - 7000 or (p->>'dob')::date > fa_today() - 1000) then raise exception 'Students must be 3 to 19 years old'; end if;
+  begin student_dob := nullif(p->>'dob', '')::date;
+  exception when invalid_datetime_format or datetime_field_overflow then raise exception 'Please enter a valid date of birth'; end;
+  if student_dob is not null and (age(fa_today(), student_dob) < interval '4 years' or age(fa_today(), student_dob) >= interval '19 years') then raise exception 'Students must be 4 to 18 years old'; end if;
+  if (select count(*) from registrations where created_at > now() - interval '1 hour') >= 60 then raise exception 'The registration form is busy. Please try again later.'; end if;
+  if (select count(*) from registrations where regexp_replace(phone, '\D', '', 'g') = clean and created_at > now() - interval '1 hour') >= 5 then raise exception 'Too many applications for this phone number. Please try again later.'; end if;
   insert into registrations(student_name, dob, gender, program, parent_name, phone, email, notes, photo_consent)
-  values (trim(p->>'student_name'), nullif(p->>'dob', '')::date, case when p->>'gender' in ('M','F') then p->>'gender' end,
+  values (trim(p->>'student_name'), student_dob, case when p->>'gender' in ('M','F') then p->>'gender' end,
           left(p->>'program', 60), trim(p->>'parent_name'), left(p->>'phone', 30), nullif(left(p->>'email', 120), ''),
           left(nullif(p->>'notes', ''), 1000), coalesce((p->>'photo_consent')::boolean, false));
 end $$;
@@ -1178,7 +1246,7 @@ drop policy if exists upload_payment on public.payments;
 create policy upload_payment on public.payments for insert to authenticated
   with check (parent_id = public.my_parent_id() and status = 'Pending' and receipt_no is null and verified_at is null);
 
-drop policy if exists public_register on public.registrations;   -- registrations arrive only through the protected 'register' server function
+drop policy if exists public_register on public.registrations;   -- public submissions use the validated submit_registration function
 
 drop policy if exists own_notes on public.notifications;
 create policy own_notes on public.notifications for select to authenticated using (recipient = (select auth.uid()));
@@ -1204,9 +1272,10 @@ revoke execute on function public.fa_close_login(uuid) from authenticated;   -- 
 revoke execute on function public.queue_sms(text,text,text,uuid,text), public.queue_parent_sms(uuid,text,text,text), public.sms_class_parents(uuid,text,text,text),
   public.claim_sms(int), public.finish_sms(uuid,boolean,text,text) from authenticated;
 grant execute on function public.claim_sms(int), public.finish_sms(uuid,boolean,text,text), public.daily_jobs() to service_role;
-revoke execute on function public.submit_registration(jsonb, text) from authenticated;
-grant execute on function public.submit_registration(jsonb, text) to service_role;
+revoke execute on function public.submit_registration(jsonb) from public, authenticated;
+grant execute on function public.submit_registration(jsonb) to anon, service_role;
 grant execute on function public.get_public_site() to anon, authenticated;
+grant execute on function public.public_coach_photo_visible(text) to anon;
 grant usage on schema public to service_role;
 
 -- realtime for in-app notifications
@@ -1228,6 +1297,8 @@ drop policy if exists fa_admin_files on storage.objects;  create policy fa_admin
 drop policy if exists fa_slip_upload on storage.objects;  create policy fa_slip_upload on storage.objects for insert to authenticated with check (bucket_id = 'slips' and (storage.foldername(name))[1] = public.my_parent_id()::text);
 drop policy if exists fa_slip_read on storage.objects;    create policy fa_slip_read on storage.objects for select to authenticated using (bucket_id = 'slips' and (storage.foldername(name))[1] = public.my_parent_id()::text);
 drop policy if exists fa_photo_read on storage.objects;   create policy fa_photo_read on storage.objects for select to authenticated using (bucket_id = 'photos' and public.photo_visible(name));
+grant select on storage.objects to anon;
+drop policy if exists fa_public_coach_photo on storage.objects; create policy fa_public_coach_photo on storage.objects for select to anon using (bucket_id = 'photos' and public.public_coach_photo_visible(name));
 drop policy if exists fa_coach_child_photo on storage.objects; create policy fa_coach_child_photo on storage.objects for insert to authenticated with check (bucket_id = 'photos' and public.coach_teaches((storage.foldername(name))[1]));
 drop policy if exists fa_coach_photo_up on storage.objects; create policy fa_coach_photo_up on storage.objects for insert to authenticated with check (bucket_id = 'photos' and (storage.foldername(name))[1] = 'coaches' and (storage.foldername(name))[2] = public.my_coach_id()::text);
 drop policy if exists fa_coach_photo_upd on storage.objects; create policy fa_coach_photo_upd on storage.objects for update to authenticated using (bucket_id = 'photos' and (storage.foldername(name))[1] = 'coaches' and (storage.foldername(name))[2] = public.my_coach_id()::text);
@@ -1238,3 +1309,5 @@ insert into public.settings (id, late_charge, reg_fee, academy, website) values 
   '{"social":{"facebook":"https://www.facebook.com/FauzanAcademy"},"slogan":"Let''s bring the best in you","mission":"Expert coaching, a safe place to grow and a clear path to competitive success.","enrollment":true,"banner":""}')
 on conflict (id) do nothing;
 insert into public.programs (name, icon) values ('Football','ball'),('Handball','hb'),('Swimming','swim'),('Athletics','run'),('Wellness','well') on conflict (name) do nothing;
+
+notify pgrst, 'reload schema';

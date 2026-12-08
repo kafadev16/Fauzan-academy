@@ -18,7 +18,7 @@ async def main():
         await pg.click('.dialog [data-a=close] >> nth=0'); await logout(pg)
         await login(pg, "hassan@x.mv"); await pg.click('.bnav [data-v=kids]'); await pg.wait_for_timeout(700)
         n = await pg.locator('.kid .avcam').count(); print("PASS" if n >= 1 else "FAIL", " coach sees camera buttons on own students:", n)
-        await pg.click('.kid .avcam >> nth=0'); await pg.wait_for_timeout(300); await pg.set_input_files('.dialog input[name=photo]', '/tmp/kid.jpg'); await pg.click('.dialog button[type=submit]'); await toast(pg, "coach child photo")
+        await pg.locator('.kid', has_text="Ahmed Ali").locator('.avcam').click(); await pg.wait_for_timeout(300); await pg.set_input_files('.dialog input[name=photo]', '/tmp/kid.jpg'); await pg.click('.dialog button[type=submit]'); await toast(pg, "coach child photo")
         path = sql("select photo_path from students where name='Ahmed Ali'"); note = sql("select count(*) from notifications where text like 'A coach added a new profile photo%'")
         print("PASS" if path.endswith(".jpg") and note != "0" else "FAIL", " photo saved for the child and parent notified:", path, note)
         print("ERRORS:", errs); await b.close()

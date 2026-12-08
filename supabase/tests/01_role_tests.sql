@@ -35,24 +35,43 @@ do $$ declare t text; begin foreach t in array array['students','parents','coach
   begin execute 'select 1 from public.' || t || ' limit 1'; raise exception 'FAILED anon read %', t; exception when insufficient_privilege then null; end; end loop;
   raise notice 'ok  anon cannot read any table'; end $$;
 do $$ begin insert into registrations(student_name,parent_name,phone) values ('x','y','1234567'); raise exception 'FAILED anon direct insert'; exception when insufficient_privilege then raise notice 'ok  anon cannot write registrations directly'; end $$;
-do $$ begin perform submit_registration('{}', '1.1.1.1'); raise exception 'FAILED anon submit'; exception when insufficient_privilege then raise notice 'ok  anon cannot call the registration function directly'; end $$;
+do $$ begin perform submit_registration('{}'); raise exception 'FAILED anon validation'; exception when raise_exception then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok  public RPC validates anonymous submissions (%)', sqlerrm; end $$;
+select submit_registration('{"student_name":"Public RPC Kid","parent_name":"Public RPC Parent","phone":"7111111","program":"Football"}');
+reset role;
+select pg_temp.check(exists (select 1 from registrations where student_name = 'Public RPC Kid' and status = 'Pending'), 'anonymous registration RPC creates a pending row');
+delete from registrations where student_name = 'Public RPC Kid';
+set role anon;
 select pg_temp.check((get_public_site()::text) not like '%coach_id%' and (get_public_site()::text) not like '%"fee"%' and (get_public_site()::text) not like '%phone\" : \"+%' and (get_public_site()::text) not like '%Hidden draft%', 'public site shows no coaches, fees or unpublished items');
 select pg_temp.check(json_array_length(get_public_site()->'items') = 1 and (get_public_site()->'programs')::text like '%Football%', 'public site shows published items and program schedules');
 reset role;
 
--- ===== registration server function (service role) with validation and rate limit =====
+-- ===== registration RPC validation and rate limits =====
 set role service_role;
-select submit_registration('{"student_name":"New Kid","parent_name":"Parent One","phone":"+960-777-0001","program":"Football"}', '9.9.9.9');
-do $$ begin perform submit_registration('{"student_name":"A","parent_name":"B","phone":"12"}', '8.8.8.8'); raise exception 'FAILED validation'; exception when raise_exception then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok  bad applications rejected (%)', sqlerrm; end $$;
-do $$ declare i int; begin for i in 1..5 loop perform submit_registration('{"student_name":"Spam Kid","parent_name":"Spam Parent","phone":"7000000"}', '6.6.6.6'); end loop;
-  begin perform submit_registration('{"student_name":"Spam Kid","parent_name":"Spam Parent","phone":"7000000"}', '6.6.6.6'); raise exception 'FAILED rate'; exception when raise_exception then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok  rate limit stops repeated submissions (%)', sqlerrm; end; end $$;
+select submit_registration('{"student_name":"New Kid","parent_name":"Parent One","phone":"+960-777-0001","program":"Football"}');
+do $$ begin perform submit_registration('{"student_name":"A","parent_name":"B","phone":"12"}'); raise exception 'FAILED validation'; exception when raise_exception then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok  bad applications rejected (%)', sqlerrm; end $$;
+do $$ declare today date := (now() at time zone 'Indian/Maldives')::date; dob date; app jsonb; begin
+  foreach dob in array array[today - interval '4 years', today - interval '18 years']::date[] loop
+    app := jsonb_build_object('student_name','Age Boundary Kid','parent_name','Age Boundary Parent','phone','7000000','dob',dob);
+    begin perform submit_registration(app);
+      raise exception 'VALID_AGE_TEST';
+    exception when raise_exception then if sqlerrm <> 'VALID_AGE_TEST' then raise; end if; end;
+  end loop;
+  foreach dob in array array[today - interval '3 years', today - interval '19 years']::date[] loop
+    app := jsonb_build_object('student_name','Age Out Of Range','parent_name','Age Test Parent','phone','7000000','dob',dob);
+    begin perform submit_registration(app); raise exception 'FAILED age validation';
+    exception when raise_exception then if sqlerrm like 'FAILED%' then raise; end if; end;
+  end loop;
+  raise notice 'ok  registration accepts ages 4 and 18 and rejects ages 3 and 19';
+end $$;
+do $$ declare i int; begin for i in 1..5 loop perform submit_registration('{"student_name":"Spam Kid","parent_name":"Spam Parent","phone":"7222222"}'); end loop;
+  begin perform submit_registration('{"student_name":"Spam Kid","parent_name":"Spam Parent","phone":"7222222"}'); raise exception 'FAILED rate'; exception when raise_exception then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok  rate limit stops repeated submissions (%)', sqlerrm; end; end $$;
 reset role;
 delete from registrations where student_name = 'Spam Kid';
 
--- ===== admin without 2-step verification is not an admin =====
+-- ===== administrator password login =====
 set role authenticated; select pg_temp.as_user('00000000-0000-0000-0000-0000000000a1', 'aal1');
-select pg_temp.check((select count(*) from students) = 0 and (select count(*) from payments) = 0, 'admin password alone (no 2-step code) sees nothing');
-do $$ begin perform approve_registration((select id from registrations limit 1), '33333333-0000-0000-0000-000000000001'); raise exception 'FAILED aal1 admin'; exception when raise_exception then if sqlerrm like 'FAILED%' then raise; end if; raise notice 'ok  admin actions need 2-step verification'; end $$;
+select pg_temp.check((select count(*) from students) > 0, 'admin password login sees academy data');
+select pg_temp.check(is_admin(), 'admin password login passes administrator role checks');
 reset role;
 
 -- ===== admin =====
@@ -135,8 +154,18 @@ select pg_temp.check((select count(*) from audit_log) > 8, 'audit log recording 
 select pg_temp.check(extend_schedules(2) >= 0, 'extend schedules runs');
 reset role;
 -- ===== profile photos =====
+update coaches set photo_path = case id
+  when '11111111-0000-0000-0000-000000000001' then 'coaches/11111111-0000-0000-0000-000000000001/c.jpg'
+  else 'coaches/11111111-0000-0000-0000-000000000002/d.jpg' end;
+insert into site_items(kind, title, coach_id, published) values
+  ('coach', 'Coach One', '11111111-0000-0000-0000-000000000001', true),
+  ('coach', 'Coach Two', '11111111-0000-0000-0000-000000000002', false);
 insert into storage.objects(bucket_id,name) values ('photos','44444444-0000-0000-0000-000000000001/a.jpg'),('photos','44444444-0000-0000-0000-000000000002/b.jpg'),
   ('photos','coaches/11111111-0000-0000-0000-000000000001/c.jpg'),('photos','coaches/11111111-0000-0000-0000-000000000002/d.jpg'),('photos','coaches/not-a-uuid/x.jpg');
+set role anon; select set_config('request.jwt.claims','{}',false);
+select pg_temp.check(has_function_privilege('anon', 'public.public_coach_photo_visible(text)', 'EXECUTE'), 'anon can evaluate public coach-photo policy');
+select pg_temp.check((select count(*) from storage.objects where bucket_id = 'photos') = 1 and exists (select 1 from storage.objects where bucket_id = 'photos' and name = 'coaches/11111111-0000-0000-0000-000000000001/c.jpg'), 'public website can read only published coach profile photos');
+reset role;
 set role authenticated; select pg_temp.as_user('00000000-0000-0000-0000-0000000000b1');
 select pg_temp.check((select count(*) from storage.objects where bucket_id='photos') = 2, 'parent sees only own child''s photo and that child''s coach photo (bad paths ignored safely)');
 reset role;
@@ -201,7 +230,7 @@ set role authenticated; select pg_temp.as_user('00000000-0000-0000-0000-00000000
 select verify_payment((select id from payments where reference='BMLX'), false);
 select pg_temp.check((select count(*) from sms_queue where event='slip_rejected') = 1, 'rejected slip SMS');
 reset role;
-set role service_role; select submit_registration('{"student_name":"Sms Kid","parent_name":"New Parent","phone":"7999999","program":"Football"}', '5.5.5.5'); reset role;
+set role service_role; select submit_registration('{"student_name":"Sms Kid","parent_name":"New Parent","phone":"7999999","program":"Football"}'); reset role;
 select pg_temp.check((select count(*) from sms_queue where event='new_registration') = 2, 'new registration SMS to both academy phones');
 set role authenticated; select pg_temp.as_user('00000000-0000-0000-0000-0000000000a1');
 select approve_registration((select id from registrations where student_name='Sms Kid'), '33333333-0000-0000-0000-000000000001');
@@ -282,6 +311,23 @@ select pg_temp.check((select website->'order'->>0 from settings) = 'gallery' and
 select pg_temp.check((select website->'social'->>'facebook' from settings) like 'https://www.facebook.com/%' and (select website->'social'->>'instagram' from settings) = '' and (select website->'social'->>'tiktok' from settings) = '' and (select website->>'map' from settings) = '', 'only real social and map links kept');
 select pg_temp.check((select (website->>'gallery_speed')::int from settings) = 15 and (select website->'sections'->>'feed' from settings) = 'false', 'speed limited, hidden section kept');
 select pg_temp.check((get_public_site()->'website'->>'banner') = '' and (get_public_site()->'website'->>'slogan') = 'Be great', 'expired banner hidden on the public site');
+select save_website('{"copy":{"about_title":"Our story","about_body":"Written in Website settings"},"values":"Focus · Respect"}');
+select pg_temp.check((get_public_site()->'website'->'copy'->>'about_title') = 'Our story' and (get_public_site()->'website'->>'values') = 'Focus · Respect', 'homepage copy comes from saved website settings');
+insert into public.programs (name, icon, website_description, website_age_range, website_features)
+values ('Website content test', 'ball', 'From the programs table', '7–12 years', array['Basics','Team play']);
+select pg_temp.check(exists (select 1 from json_array_elements((get_public_site()->'programs')::json) p where p->>'name' = 'Website content test' and p->>'description' = 'From the programs table' and p->>'age_range' = '7–12 years'), 'public programs use database content');
+update public.programs set website_visible = false where name = 'Website content test';
+select pg_temp.check(not exists (select 1 from json_array_elements((get_public_site()->'programs')::json) p where p->>'name' = 'Website content test'), 'hidden programs are omitted from the public website');
+delete from public.programs where name = 'Website content test';
+insert into public.site_items (kind, title, body, published) values ('value', 'Website value test', 'From site items', true);
+select pg_temp.check(exists (select 1 from json_array_elements((get_public_site()->'items')::json) i where i->>'kind' = 'value' and i->>'title' = 'Website value test'), 'website values use published database content');
+update public.site_items set published = false where title = 'Website value test';
+select pg_temp.check(not exists (select 1 from json_array_elements((get_public_site()->'items')::json) i where i->>'title' = 'Website value test'), 'hidden website content is omitted');
+delete from public.site_items where title = 'Website value test';
+select pg_temp.check(
+  exists (select 1 from json_array_elements((get_public_site()->'items')::json) i where i->>'kind' = 'coach' and i->>'title' = 'Coach One' and i->>'photo_path' = 'coaches/11111111-0000-0000-0000-000000000001/new.jpg')
+  and not exists (select 1 from json_array_elements((get_public_site()->'items')::json) i where i->>'title' = 'Coach Two'),
+  'public site includes profile photos for published coaches only');
 
 -- Coaches can add photos of children in their own classes only
 set role authenticated; select pg_temp.as_user('00000000-0000-0000-0000-0000000000c1');
@@ -306,7 +352,7 @@ insert into notifications(recipient, text, read, created_at) values ('00000000-0
 insert into registration_attempts(ip, at) values ('1.2.3.4', now() - interval '10 days');
 select set_config('request.jwt.claims', '{}', false);
 select daily_jobs();
-select pg_temp.check(not exists (select 1 from notifications where text = 'old read note') and exists (select 1 from notifications where text = 'recent note') and not exists (select 1 from registration_attempts where at < now() - interval '7 days'), 'housekeeping clears old notes and bot-check records only');
+select pg_temp.check(not exists (select 1 from notifications where text = 'old read note') and exists (select 1 from notifications where text = 'recent note') and not exists (select 1 from registration_attempts where at < now() - interval '7 days'), 'housekeeping clears old notes and legacy registration-attempt records only');
 select pg_temp.check((select count(*) from payments) > 0 and (select count(*) from attendance) > 0, 'money and attendance records are kept');
 
 -- ===== Monthly fee classes: MVR 200 a month; cancelled sessions and waived absences come off =====

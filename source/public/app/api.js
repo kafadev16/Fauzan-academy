@@ -42,27 +42,9 @@ function makeSupaAPI() {
         entityId = row.id;
       }
       me = { profile, role: profile.role, entityId };
-      if (profile.role === "admin") {   // administrators must complete 2-step verification before any data loads
-        const { data: lvl } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
-        if (lvl?.currentLevel !== "aal2") return { role: "admin", id: "admin", name: profile.full_name, lang: profile.lang, mfa: lvl?.nextLevel === "aal2" ? "verify" : "enroll" };
-      }
       return { role: profile.role, id: entityId, name: profile.full_name, lang: profile.lang };
     },
     async signIn(identifier, password, role, captchaToken) { ok(await sb.auth.signInWithPassword({ email: loginEmail(identifier), password, options: captchaToken ? { captchaToken } : undefined })); return api.whoami(); },
-    async mfaEnroll() {
-      const { data: f } = await sb.auth.mfa.listFactors();
-      for (const x of (f?.all || []).filter(x => x.status !== "verified")) await sb.auth.mfa.unenroll({ factorId: x.id });
-      const d = ok(await sb.auth.mfa.enroll({ factorType: "totp", friendlyName: "Fauzan Academy admin" }));
-      return { id: d.id, qr: d.totp.qr_code, secret: d.totp.secret };
-    },
-    async mfaVerify(factorId, code) {
-      if (!factorId) { const { data: f } = await sb.auth.mfa.listFactors(); factorId = (f?.totp || []).find(x => x.status === "verified")?.id; }
-      if (!factorId) throw new Error("No authenticator is set up for this account");
-      const ch = ok(await sb.auth.mfa.challenge({ factorId }));
-      const { error } = await sb.auth.mfa.verify({ factorId, challengeId: ch.id, code: String(code).replace(/\s/g, "") });
-      if (error) throw new Error("That code didn't work. Check the time on your phone and try the newest code.");
-      return api.whoami();
-    },
     async signOut() { await sb.auth.signOut(); me = null; },
     async resetPassword(identifier, captchaToken) { const { error } = await sb.auth.resetPasswordForEmail(loginEmail(identifier), { redirectTo: location.origin + (CFG.appPath || "/app/"), captchaToken }); if (error && /captcha/i.test(error.message)) throw new Error("Please complete the security check"); /* other errors are hidden so nobody can test which emails exist */ },
     async updatePassword(pw) { ok(await sb.auth.updateUser({ password: pw })); },
@@ -80,7 +62,7 @@ function makeSupaAPI() {
       const classIds = role === "admin" ? null : role === "coach" ? classes.filter(c => c.coach_id === me.entityId).map(c => c.id) : [...new Set(students.map(s => s.class_id).filter(Boolean))];
       const sesQ = () => { let b = q("sessions").gte("date", from).lte("date", to).order("date").order("id"); if (classIds) b = b.in("class_id", classIds.length ? classIds : ["00000000-0000-0000-0000-000000000000"]); return b; };
       const adminOnly = (fn, empty = []) => role === "admin" ? fn() : Promise.resolve(empty);
-      const [sessions, attRows, coachAtt, payments, tx, regs, notes, audit, inv, ann, prefs, site, bal, billedRows, noticeRows] = await Promise.all([
+      const [sessions, attRows, coachAtt, payments, tx, regs, notes, audit, inv, ann, prefs, site, bal, billedRows, noticeRows, publicSite] = await Promise.all([
         all(sesQ),
         all(() => q("attendance", "session_id,student_id,status,marked_by,reason,note,decision,sessions!inner(date)").gte("sessions.date", from).order("session_id").order("student_id")),
         role === "admin" || role === "coach" ? all(() => q("coach_attendance", "*, sessions!inner(date)").gte("sessions.date", from).order("id")) : [],
@@ -95,12 +77,13 @@ function makeSupaAPI() {
         adminOnly(() => all(() => q("site_items").order("kind").order("sort"))),
         role === "admin" || role === "parent" ? all(() => q("v_family_balance").order("parent_id")) : [],
         adminOnly(() => sb.from("v_month_billed").select("month,billed").gte("month", prevMonth(T.slice(0, 7), 12)).then(ok)),
-        all(() => q("absence_notices", "session_id,student_id,reason,note,created_at,sessions!inner(date)").gte("sessions.date", addDays(T, -7)).order("session_id").order("student_id"))]);
+        all(() => q("absence_notices", "session_id,student_id,reason,note,created_at,sessions!inner(date)").gte("sessions.date", addDays(T, -7)).order("session_id").order("student_id")),
+        adminOnly(() => sb.rpc("get_public_site").then(ok), null)]);
       const [sms, smsLog, fb] = role === "admin" ? await Promise.all([api.rpc("get_sms_settings", {}), sb.from("sms_queue").select("id,phone,event,body,status,attempts,error,created_at,sent_at,parent_id").order("created_at", { ascending: false }).limit(500).then(ok), api.rpc("get_fb_settings", {})]) : [{}, [], {}];
       const key = role === "admin" ? "admin" : role + ":" + me.entityId;
       const DB = {
         live: true,
-        programs: programs.map(p => ({ id: p.id, name: p.name, icon: p.icon })),
+        programs: programs.map(p => ({ id: p.id, name: p.name, icon: p.icon, active: p.active, website_visible: p.website_visible, website_description: p.website_description || "", website_age_range: p.website_age_range || "", website_features: p.website_features || [] })),
         coaches: coaches.map(c => ({ id: c.id, name: c.name, phone: c.phone || "", email: c.email || "", joined: c.joined, status: c.status, quals: c.quals || [], profile: c.profile_id, photoPath: c.photo_path })),
         classes: classes.map(c => ({ id: c.id, prog: c.program_id, name: c.name, coach: c.coach_id, days: c.days || [], start: hhmm(c.start_time), end: hhmm(c.end_time), loc: c.location, fee: +c.fee, billing: c.billing || "session", active: c.active })),
         parents: parents.map(p => ({ id: p.id, name: p.name, phone: p.phone || "", email: p.email || "", status: p.status, profile: p.profile_id })),
@@ -116,11 +99,11 @@ function makeSupaAPI() {
         audit: audit.map(a => ({ t: localDT(a.at), who: a.actor_name || "System", what: a.action })),
         invoicesSent: Object.fromEntries(inv.map(i => [i.month, true])),
         announcements: ann.map(a => ({ t: localDate(a.created_at), aud: a.audience, audl: a.audience_label, msg: a.message, n: a.recipients })),
-        settings: { lateCharge: settingsRow?.late_charge ?? true, regFee: +(settingsRow?.reg_fee || 0), academy: settingsRow?.academy || {}, website: settingsRow?.website || {}, sms: sms || {}, fb: fb || {} },
+        settings: { lateCharge: settingsRow?.late_charge ?? true, regFee: +(settingsRow?.reg_fee || 0), academy: settingsRow?.academy || {}, website: publicSite?.website || settingsRow?.website || {}, sms: sms || {}, fb: fb || {} },
         prefs: { [key]: { push: prefs?.push ?? true, email: prefs?.email ?? false, sms: prefs?.sms ?? true } },
         billed: Object.fromEntries((billedRows || []).map(r => [r.month, +r.billed])),
         smsLog: (smsLog || []).map(m => ({ id: m.id, t: localDT(m.created_at), phone: m.phone, event: m.event, body: m.body, status: m.status, tries: m.attempts, error: m.error || "", parent: m.parent_id })),
-        site: site.map(i => ({ id: i.id, kind: i.kind, title: i.title, body: i.body || "", date: i.date, category: i.category || "", image: i.image_path, sort: i.sort, published: i.published, fb: !!i.fb_id })),
+        site: site.map(i => ({ id: i.id, kind: i.kind, title: i.title, body: i.body || "", date: i.date, category: i.category || "", image: i.image_path, sort: i.sort, published: i.published, fb: !!i.fb_id, coach_id: i.coach_id })),
         balances: Object.fromEntries(bal.map(b => [b.parent_id, +b.outstanding])),
         photos: {}
       };
@@ -163,6 +146,14 @@ function makeSupaAPI() {
     },
     async setMyPhoto(photo) { const path = `coaches/${me.entityId}/photo-${Date.now()}.jpg`; await upload("photos", path, photo); await api.rpc("set_my_photo", { p_path: path }); },
     async addProgram(name) { ok(await sb.from("programs").insert({ name })); },
+    async saveWebsiteProgram(p) {
+      const row = { name: p.name, icon: p.icon, website_description: p.website_description, website_age_range: p.website_age_range, website_features: p.website_features, website_visible: !!p.website_visible };
+      if (p.id) ok(await sb.from("programs").update(row).eq("id", p.id));
+      else ok(await sb.from("programs").insert({ ...row, active: true }));
+    },
+    async showWebsiteProgram(id, on) { ok(await sb.from("programs").update({ website_visible: !!on }).eq("id", id)); },
+    async setProgramActive(id, active) { const row = ok(await sb.from("programs").update({ active: !!active }).eq("id", id).select("name").single()); return { name: row.name, active: !!active }; },
+    async setClassActive(id, active) { const row = ok(await sb.from("classes").update({ active: !!active }).eq("id", id).select("name").single()); return { name: row.name, active: !!active }; },
     async saveClass(k) { const row = { name: k.name, program_id: k.prog, coach_id: k.coach || null, location: k.loc, start_time: k.start, end_time: k.end, fee: +k.fee, days: k.days, billing: k.billing === "session" ? "session" : "monthly" }; if (k.id) ok(await sb.from("classes").update(row).eq("id", k.id)); else ok(await sb.from("classes").insert(row)); },
     async createSessions(v) { return api.rpc("create_sessions", { p_class: v.cls, p_date: v.date, p_start: v.start, p_end: v.end, p_location: v.loc || null, p_repeat: +v.rep || 0 }); },
     async cancelSession(id, reason) { await api.rpc("cancel_session", { p_session: id, p_reason: reason }); },
@@ -185,7 +176,7 @@ function makeSupaAPI() {
     async retrySms(id) { await api.rpc("retry_sms", { p_id: id }); },
     async sendFeeReminders() { return api.rpc("send_fee_reminders", { p_kind: "manual" }); },
     async extendSchedules(w) { return api.rpc("extend_schedules", { p_weeks: w || 8 }); },
-    async saveSiteItem(it, file) { let image_path = it.image || null; if (file && file.size) { image_path = `${it.kind}/${Date.now()}-${safe(file.name)}`; await upload("site", image_path, file); } const row = { kind: it.kind, title: it.title, body: it.body, date: it.date || null, category: it.category, sort: +it.sort || 0, published: !!it.published, image_path }; if (it.id) ok(await sb.from("site_items").update(row).eq("id", it.id)); else ok(await sb.from("site_items").insert(row)); },
+    async saveSiteItem(it, file) { let image_path = it.image || null; if (file && file.size) { image_path = `${it.kind}/${Date.now()}-${safe(file.name)}`; await upload("site", image_path, file); } const row = { kind: it.kind, title: it.title, body: it.body, date: it.date || null, category: it.category, sort: +it.sort || 0, published: !!it.published, image_path, coach_id: it.kind === "coach" ? it.coach_id || null : null }; if (it.id) ok(await sb.from("site_items").update(row).eq("id", it.id)); else ok(await sb.from("site_items").insert(row)); },
     async deleteSiteItem(id) { ok(await sb.from("site_items").delete().eq("id", id)); },
     async showSiteItem(id, on) { ok(await sb.from("site_items").update({ published: !!on }).eq("id", id)); },
     async saveFb(v) { return api.rpc("save_fb_settings", { p: v }); },
@@ -248,7 +239,7 @@ function makeDemoAPI() {
     async session() { try { const u = JSON.parse(sessionStorage.getItem("fa-demo-user") || "null"); if (u) user = u; } catch (e) {} return user; },
     async signIn(identifier, pw, role) { user = { role, id: DEMO_USERS[role] }; try { sessionStorage.setItem("fa-demo-user", JSON.stringify(user)); } catch (e) {} return user; },
     async signOut() { user = null; try { sessionStorage.removeItem("fa-demo-user"); } catch (e) {} },
-    async resetPassword() {}, async updatePassword() {}, onAuth() {}, async setLang() {}, async mfaEnroll() { return null; }, async mfaVerify() { return user; },
+    async resetPassword() {}, async updatePassword() {}, onAuth() {}, async setLang() {},
     async load() { return DB; },
     reset() { try { localStorage.removeItem(DBKEY); } catch (e) {} DB = loadDB(); },
     async readNotes(id) { const k = user.role === "admin" ? "admin" : user.role + ":" + user.id; DB.notes.forEach(n => { if (n.to === k && (!id || n.id === id)) n.read = true; }); save(); },
@@ -350,7 +341,7 @@ function makeDemoAPI() {
         audit("Created class " + k.name); }
       save();
     },
-    async createSessions(v) { const k = cls(v.cls); let n = 0; for (let i = 0; i <= (+v.rep || 0); i++) { DB.sessions.push({ id: uid("S"), cls: k.id, date: addDays(v.date, i * 7), start: v.start, end: v.end, loc: v.loc || k.loc, rate: k.fee, coach: k.coach, status: "Scheduled", submitted: false, note: "Extra session" }); n++; } audit(`Created ${n} session(s) for ${k.name}`); notify("coach:" + k.coach, `New session for ${k.name} on ${fmtD(v.date)} at ${v.start}`, "class"); save(); return n; },
+    async createSessions(v) { const k = cls(v.cls); if (!k.id || k.active === false) throw new Error("Choose an active class"); let n = 0; for (let i = 0; i <= (+v.rep || 0); i++) { DB.sessions.push({ id: uid("S"), cls: k.id, date: addDays(v.date, i * 7), start: v.start, end: v.end, loc: v.loc || k.loc, rate: k.fee, coach: k.coach, status: "Scheduled", submitted: false, note: "Extra session" }); n++; } audit(`Created ${n} session(s) for ${k.name}`); notify("coach:" + k.coach, `New session for ${k.name} on ${fmtD(v.date)} at ${v.start}`, "class"); save(); return n; },
     async cancelSession(id, reason) { const s = DB.sessions.find(x => x.id === id), k = cls(s.cls); s.status = "Cancelled"; s.note = reason; smsClass(s.cls, "cancel", `Fauzan Academy: ${k.name} on ${fmtD(s.date)} at ${s.start} is cancelled (${reason}).`); DB.students.filter(x => x.cls === s.cls).forEach(x => { notify("parent:" + x.parent, `${k.name} on ${fmtD(s.date)} is cancelled — ${reason}`, "cancel"); notify("student:" + x.id, `${k.name} on ${fmtD(s.date)} is cancelled`, "cancel"); }); notify("coach:" + s.coach, `${k.name} on ${fmtD(s.date)} is cancelled — ${reason}`, "cancel"); audit(`Cancelled ${k.name} ${fmtD(s.date)} (${reason})`); save(); },
     async setCoachAtt(ses, status) { const s = DB.sessions.find(x => x.id === ses); let c = DB.coachAtt.find(x => x.ses === ses); if (!c) { c = { id: uid("CA"), ses, coach: s.coach }; DB.coachAtt.push(c); } Object.assign(c, { status, approved: true, hours: status === "Absent" ? 0 : hoursOf(s.start, s.end) }); notify("coach:" + s.coach, `Your attendance for ${cls(s.cls).name} on ${fmtD(s.date)} was recorded as ${status}`, "att"); audit(`Coach attendance — ${cls(s.cls).name} ${fmtD(s.date)}: ${status}`); save(); },
     async sendInvoices(m) { DB.invoicesSent[m] = true; let n = 0; DB.parents.forEach(p => { const v = familyCharges(DB, p.id, m); if (v) { n++; notify("parent:" + p.id, `New invoice for ${fmtM(m)}: ${MVR(v)}`, "bill"); } }); audit(`Generated ${n} invoices for ${fmtM(m)}`); save(); return n; },
@@ -361,6 +352,10 @@ function makeDemoAPI() {
     async recordPayment(v) { const p = addPay(DB, v.parent, +v.amount, v.month, "Verified"); p.method = v.method; p.ref = v.ref || "CASH-" + Date.now().toString().slice(-6); p.proof = ""; notify("parent:" + v.parent, `Payment of ${MVR(p.amount)} received — receipt ${p.receipt}`, "bill"); audit(`Recorded ${v.method} payment ${MVR(p.amount)} from ${par(v.parent).name}`); save(); return p.receipt; },
     async addTx(v) { DB.tx.push({ id: uid("TX"), type: v.type, date: v.date, amount: +v.amount, cat: v.cat, desc: v.desc, method: v.method, ref: v.ref, file: v.file?.name || "" }); audit(`Recorded ${v.type.toLowerCase()} ${MVR(+v.amount)} — ${v.cat}`); save(); },
     async saveWebsite(w) { DB.settings.website = w; audit("Updated public website settings"); save(); return w; },
+    async saveWebsiteProgram(p) { let row = DB.programs.find(x => x.id === p.id); if (p.id && !row) throw new Error("Program not found"); if (!row) { row = { id: uid("P"), active: true }; DB.programs.push(row); } Object.assign(row, p); audit("Updated website program " + p.name); save(); },
+    async showWebsiteProgram(id, on) { const row = DB.programs.find(x => x.id === id); if (!row) throw new Error("Program not found"); row.website_visible = !!on; audit((on ? "Showed " : "Hid ") + row.name + " on the website"); save(); },
+    async setProgramActive(id, active) { const row = DB.programs.find(x => x.id === id); if (!row) throw new Error("Program not found"); row.active = !!active; audit(`${active ? "Restored" : "Removed"} program ${row.name}`); save(); return { name: row.name, active: row.active }; },
+    async setClassActive(id, active) { const row = DB.classes.find(x => x.id === id); if (!row) throw new Error("Class not found"); row.active = !!active; audit(`${active ? "Restored" : "Removed"} class ${row.name}`); save(); return { name: row.name, active: row.active }; },
     async slipUrl(p) { if (slips[p.id]) return slips[p.id]; if (!p.proof) throw new Error("No slip was uploaded with this payment"); return { url: sampleSlip(p), pdf: false, sample: true }; },
     async setPhoto(kind, id, photo) { (DB.photos ||= {})[id] = URL.createObjectURL(photo); const who = kind === "student" ? DB.students.find(x => x.id === id) : DB.coaches.find(x => x.id === id);
       if (kind === "student" && user.role === "coach" && who) notify("parent:" + who.parent, `A coach added a new profile photo for ${who.name}. It is visible only to the academy and your family.`, "info");
@@ -373,10 +368,10 @@ function makeDemoAPI() {
     async testSms(phone) { if (!smsCfg().enabled) fail("Switch SMS on and save first"); const d = String(phone).replace(/\D/g, ""); if (d.length < 7) fail("Enter a valid phone number"); sms(phone, "test", "Fauzan Academy: this is a test message. SMS is working."); save(); return d.length === 7 ? "+960" + d : "+" + d; },
     async retrySms(id) { const m = (DB.smsLog || []).find(x => x.id === id); if (m) { m.status = "sent"; m.error = ""; m.tries++; } save(); },
     async sendFeeReminders() { let n = 0; DB.parents.filter(p => p.status === "Active").forEach(p => { const due = outstanding(DB, p.id); if (due > 0) { n++; notify("parent:" + p.id, `Fee reminder: your balance is ${MVR(due)}. Please pay by bank transfer and upload the slip.`, "bill"); smsParent(p.id, "fee_reminder", `Fauzan Academy: Your training fee balance is ${MVR(due)}. Please pay by bank transfer and upload the slip in the app.`); } }); audit(`Sent fee reminders (manual) to ${n} families`); save(); return n; },
-    async extendSchedules(w) { let n = 0; DB.classes.forEach(k => { for (let d = T; d <= addDays(T, (w || 8) * 7); d = addDays(d, 1)) if (k.days.includes(dow(d)) && !DB.sessions.some(s => s.cls === k.id && s.date === d)) { DB.sessions.push({ id: uid("S"), cls: k.id, date: d, start: k.start, end: k.end, loc: k.loc, rate: k.fee, coach: k.coach, status: "Scheduled", submitted: false }); n++; } }); audit(`Generated ${n} sessions`); save(); return n; },
+    async extendSchedules(w) { let n = 0; DB.classes.filter(k => k.active !== false).forEach(k => { for (let d = T; d <= addDays(T, (w || 8) * 7); d = addDays(d, 1)) if (k.days.includes(dow(d)) && !DB.sessions.some(s => s.cls === k.id && s.date === d)) { DB.sessions.push({ id: uid("S"), cls: k.id, date: d, start: k.start, end: k.end, loc: k.loc, rate: k.fee, coach: k.coach, status: "Scheduled", submitted: false }); n++; } }); audit(`Generated ${n} sessions`); save(); return n; },
     async saveSiteItem(it, file) { DB.site ||= []; const row = { ...it, sort: +it.sort || 0, published: !!it.published }; if (file && file.size) row.image = URL.createObjectURL(file); if (it.id) Object.assign(DB.site.find(x => x.id === it.id), row); else DB.site.push({ ...row, id: uid("W") }); audit(`Saved website ${it.kind}: ${it.title}`); save(); },
     async deleteSiteItem(id) { DB.site = DB.site.filter(x => x.id !== id); audit("Deleted website item"); save(); },
-    async showSiteItem(id, on) { const it = (DB.site || []).find(x => x.id === id); if (it) it.published = !!on; audit((on ? "Showed" : "Hid") + " a gallery photo"); save(); },
+    async showSiteItem(id, on) { const it = (DB.site || []).find(x => x.id === id); if (!it) throw new Error("Website item not found"); it.published = !!on; audit((on ? "Showed " : "Hid ") + it.kind + " content on the website"); save(); },
     async saveFb(v) { DB.settings.fb = { ...(DB.settings.fb || {}), ...v }; audit("Updated Facebook photo sync" + (v.enabled ? " (on)" : " (off)")); save(); return DB.settings.fb; },
     async fbAlbums() { return { page: "Fauzan Academy", albums: [{ id: "1001", name: "Training sessions", count: 48 }, { id: "1002", name: "Tournaments", count: 31 }, { id: "1003", name: "Timeline photos", count: 210 }] }; },
     async fbSync() { const c = DB.settings.fb || {}; if (!c.enabled) fail("Switch Facebook sync on and save first"); DB.site ||= []; const n = DB.site.filter(x => x.fb).length, added = n ? 0 : 3;

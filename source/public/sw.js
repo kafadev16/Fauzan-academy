@@ -1,6 +1,6 @@
 /* Fauzan Academy service worker: installable app, offline shell, update prompt, push notifications.
    Academy data never goes through this cache — it always comes live from the database. */
-const VERSION = "fa-2026-11-28-1";
+const VERSION = "fa-2026-12-07-3";
 const SHELL = ["/", "/app/", "/site.js", "/config.js", "/libs.js", "/app/core.js", "/app/api.js", "/app/ui.js", "/offline.html", "/offline.js",
   "/assets/logo.jpg", "/assets/mark.png", "/assets/cover.png", "/assets/favicon.png", "/assets/icon-192.png", "/assets/icon-512.png", "/manifest.webmanifest"];
 

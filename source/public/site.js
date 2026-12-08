@@ -39,6 +39,7 @@ const SPONSORS=[["Main sponsor","Island Sports Co."],["Gold partner","Blue Wave 
 /* ===== END OF EDITABLE DETAILS ===== */
 
 /* ----- live content from the academy database (Supabase), managed in Admin → Website ----- */
+const HAS_LIVE_CONFIG = !!(window.FA_CONFIG?.supabaseUrl && window.FA_CONFIG?.supabaseAnonKey);
 const LIVE = await (async () => {
   const C = window.FA_CONFIG || {}; if (!C.supabaseUrl || !C.supabaseAnonKey) return null;
   try {
@@ -53,23 +54,44 @@ if (LIVE) {
   const a = LIVE.academy || {}, w = LIVE.website || {}, by = k => (LIVE.items || []).filter(i => i.kind === k);
   const img = p => p ? LIVE.sb.storage.from("site").getPublicUrl(p).data.publicUrl : null, yr = d => d ? String(d).slice(0, 4) : "";
   const rep = (arr, vals) => arr.splice(0, arr.length, ...vals);   // live: only real content, never the built-in samples
+  const coachPhotos = by("coach").filter(i => i.photo_path && !i.image_path), coachPhotoUrls = new Map();
+  if (coachPhotos.length) {
+    const { data, error } = await LIVE.sb.storage.from("photos").createSignedUrls(coachPhotos.map(i => i.photo_path), 3600);
+    if (error) console.warn("Coach photos unavailable", error);
+    else (data || []).forEach((photo, i) => {
+      if (photo.signedUrl) coachPhotoUrls.set(coachPhotos[i].photo_path, photo.signedUrl);
+      else console.warn("Coach photo unavailable", photo.error || coachPhotos[i].photo_path);
+    });
+  }
+  Object.keys(CONTACT).forEach(k => CONTACT[k] = "");
   for (const k of ["phone", "whatsapp", "email", "address"]) if (a[k]) CONTACT[k] = a[k];
+  rep(VALUES, by("value").map(i => [i.title, i.body || ""]));
   rep(EVENTS, by("event").filter(i => i.date).map(i => ({ d: i.date, n: i.title, p: i.body || "", k: i.category || "Event" })));
   rep(POSTS, by("post").map(i => ({ k: i.category || "News", t: i.title, b: i.body || "", h: i.date ? new Date(i.date + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "", ph: !!i.image_path })));
   rep(HONOURS, by("achievement").map(i => [yr(i.date), i.title, i.body || ""]));
   rep(HISTORY, by("history").map(i => [yr(i.date), i.title, i.body || ""]));
-  rep(COACHES, by("coach").map(i => { const l = (i.body || "").split("\n").map(x => x.trim()).filter(Boolean); return { n: i.title, r: i.category || "Coach", y: "", b: l[0] || "", q: l.slice(1), img: img(i.image_path) }; }));
+  rep(COACHES, by("coach").map(i => { const l = (i.body || "").split("\n").map(x => x.trim()).filter(Boolean); return { n: i.title, r: i.category || "Coach", y: "", b: l[0] || "", q: l.slice(1), img: img(i.image_path) || coachPhotoUrls.get(i.photo_path) || null }; }));
   rep(SPONSORS, by("sponsor").map(i => [i.category || "Partner", i.title, img(i.image_path)]));
   rep(GALLERY, by("gallery").filter(i => i.image_path).map(i => ({ t: i.title, c: i.category || "Academy", r: 1, src: img(i.image_path) })));
-  PROGRAMS.forEach(p => { const ks = ((LIVE.programs || []).find(x => x.name === p.n) || {}).schedule || []; if (ks.length) { p.d = [...new Set(ks.flatMap(c => c.days))].sort().map(d => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d]).join(", "); p.t = [...new Set(ks.map(c => c.start + " – " + c.end))].slice(0, 2).join(" / "); } });
+  rep(PROGRAMS, (LIVE.programs || []).map(p => {
+    const ks = p.schedule || [];
+    return { n: p.name, i: p.icon || "ball", a: p.age_range || "", d: [...new Set(ks.flatMap(c => c.days))].sort().map(d => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d]).join(", "), t: [...new Set(ks.map(c => c.start + " – " + c.end))].slice(0, 2).join(" / "), x: p.description || "", f: p.features || [] };
+  }));
   const note = document.querySelector(".fbase span:last-child"); if (note) note.textContent = "";
   const st = LIVE.stats || {}, nums = [st.students, st.coaches, st.programs, st.achievements];
   document.querySelectorAll(".stats [data-count]").forEach((el, i) => { el.dataset.count = nums[i] ?? 0; });
   const lbl = document.querySelectorAll(".stats span"); if (lbl[0]) lbl[0].textContent = "Active students"; if (lbl[3]) lbl[3].textContent = "Achievements";
+} else if (HAS_LIVE_CONFIG) {
+  for (const a of [VALUES, PROGRAMS, EVENTS, HISTORY, HONOURS, COACHES, POSTS, GALLERY, SPONSORS]) a.splice(0);
+  Object.keys(CONTACT).forEach(k => CONTACT[k] = "");
+  const status = document.querySelector("#site-unavailable"), main = document.querySelector("main");
+  if (status) { status.hidden = false; status.style.display = "block"; }
+  if (main) main.style.display = "none";
 }
 
 /* website settings chosen by the academy in Admin → Website (the sample site reads the sample app's settings) */
 const W=(()=>{if(LIVE)return LIVE.website||{};const C=window.FA_CONFIG||{};if(C.supabaseUrl||!C.allowDemo)return {};try{return JSON.parse(localStorage.getItem("fauzan-proto-v1"))?.settings?.website||{}}catch(e){return {}}})();
+const COPY = W.copy || {};
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const RM=matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -86,17 +108,17 @@ $("#yr").textContent=new Date().getFullYear();
 $("#loginNav").href=LOGIN_URL;$("#loginHero").href=LOGIN_URL;
 $("#values").outerHTML=VALUES.map(([h,p])=>`<div class="card spot"><h3 style="color:var(--red)">${esc(h)}</h3><p class="mute">${esc(p)}</p></div>`).join("");
 
-$("#sports").innerHTML=PROGRAMS.map(p=>`<a href="#programs" data-go="${esc(p.n)}">${ICON[p.i]}<span>${esc(p.n)}</span></a>`).join("");
+$("#sports").innerHTML=PROGRAMS.map(p=>`<a href="#programs" data-go="${esc(p.n)}">${ICON[p.i]||ICON.ball}<span>${esc(p.n)}</span></a>`).join("");
 /* programs: sticky stage + steps */
-$("#psteps").innerHTML=PROGRAMS.map((p,i)=>`<article class="card pstep spot" data-i="${i}"><div class="mini">${ICON[p.i]}</div><h3>${esc(p.n)}</h3><p style="font-size:17px">${esc(p.x)}</p><dl><div><dt>Ages</dt><dd>${esc(p.a)}</dd></div><div><dt>Days</dt><dd>${esc(p.d)}</dd></div><div><dt>Time</dt><dd>${esc(p.t)}</dd></div></dl><ul>${p.f.map(x=>`<li>${esc(x)}</li>`).join("")}</ul><a class="btn solid" href="#register" data-prog="${esc(p.n)}">Join ${esc(p.n)}</a></article>`).join("");
+$("#psteps").innerHTML=PROGRAMS.map((p,i)=>`<article class="card pstep spot" data-i="${i}"><div class="mini">${ICON[p.i]||ICON.ball}</div><h3>${esc(p.n)}</h3><p style="font-size:17px">${esc(p.x)}</p><dl><div><dt>Ages</dt><dd>${esc(p.a)}</dd></div><div><dt>Days</dt><dd>${esc(p.d)}</dd></div><div><dt>Time</dt><dd>${esc(p.t)}</dd></div></dl><ul>${p.f.map(x=>`<li>${esc(x)}</li>`).join("")}</ul><a class="btn solid" href="#register" data-prog="${esc(p.n)}">Join ${esc(p.n)}</a></article>`).join("") || '<p class="mute">No programs are currently available.</p>';
 $("#r-prog").innerHTML+=PROGRAMS.map(p=>`<option>${esc(p.n)}</option>`).join("");
 $$("[data-go]").forEach(a=>a.addEventListener("click",e=>{const k=PROGRAMS.findIndex(p=>p.n===a.dataset.go);const el=$$(".pstep")[k];if(el){e.preventDefault();el.scrollIntoView({behavior:RM?"auto":"smooth",block:"center"})}}));
 $$("[data-prog]").forEach(a=>a.addEventListener("click",()=>{$("#r-prog").value=a.dataset.prog}));
 let cur=-1;const stage=$("#stage");
-const showProg=i=>{if(i===cur)return;cur=i;const p=PROGRAMS[i];
-  stage.innerHTML=`<div class="bgicon">${ICON[p.i]}</div><div class="big swap">${ICON[p.i]}</div><div class="swap"><p style="font-weight:600;color:var(--tint)">${esc(p.a)} · ${esc(p.d)}</p><h3>${esc(p.n)}</h3></div><div class="dots">${PROGRAMS.map((_,k)=>`<i class="${k===i?"on":""}"></i>`).join("")}</div>`;
+const showProg=i=>{if(i===cur||!PROGRAMS[i])return;cur=i;const p=PROGRAMS[i];
+  stage.innerHTML=`<div class="bgicon">${ICON[p.i]||ICON.ball}</div><div class="big swap">${ICON[p.i]||ICON.ball}</div><div class="swap"><p style="font-weight:600;color:var(--tint)">${esc([p.a,p.d].filter(Boolean).join(" · "))}</p><h3>${esc(p.n)}</h3></div><div class="dots">${PROGRAMS.map((_,k)=>`<i class="${k===i?"on":""}"></i>`).join("")}</div>`;
   $$(".pstep").forEach(s=>s.classList.toggle("on",+s.dataset.i===i));};
-showProg(0);
+if(PROGRAMS.length)showProg(0);else stage.hidden=true;
 const pio=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)showProg(+e.target.dataset.i)}),{rootMargin:"-45% 0px -45% 0px"});
 $$(".pstep").forEach(s=>pio.observe(s));
 
@@ -215,15 +237,19 @@ setTimeout(hideIntro,2500);
 /* apply the academy's website settings */
 {
   const okUrl=(u,h)=>typeof u==="string"&&u.length<=300&&new RegExp("^https://([a-z0-9-]+\\.)*("+h+")(/[^\\s\"<>`]*)?$","i").test(u);
-  const txt=(sel,v)=>{const el=$(sel);if(el&&typeof v==="string"&&v.trim())el.textContent=v.trim()};
+  const txt=(sel,v)=>{const el=$(sel);if(el&&typeof v==="string"&&(LIVE||v.trim()))el.textContent=v.trim()};
   if(W.show_intro===false)hideIntro();
   if(/^#[0-9a-f]{6}$/i.test(W.theme||"")){document.documentElement.style.setProperty("--red",W.theme);$('meta[name="theme-color"]')?.setAttribute("content",W.theme)}
-  const h1=$(".hero-text h1");if(h1&&(W.title1||W.title2)){h1.firstChild.textContent=(W.title1||"Fauzan").trim()+" ";h1.querySelector("span").textContent=(W.title2||"Academy").trim()}
-  txt(".motto",W.slogan);txt(".mission",W.mission);txt(".vrow",W.values);txt("#contact .contact>div>p",W.hours);txt("footer .fwrap>div:first-child>p",W.footer);
+  const h1=$(".hero-text h1");if(h1&&(W.title1||W.title2)){h1.firstChild.textContent=(W.title1||"").trim()+" ";h1.querySelector("span").textContent=(W.title2||"").trim()}
+  txt(".motto",W.slogan);txt(".fbrand span",W.slogan);txt(".mission",W.mission);txt(".vrow",W.values);txt("#contact-hours",W.hours);txt("footer .fwrap>div:first-child>p",W.footer);
+  if(LIVE?.academy?.name){txt(".brand span",LIVE.academy.name);txt(".fbrand b",LIVE.academy.name);txt("#intro p",LIVE.academy.name);txt("#copyright-name",LIVE.academy.name);document.querySelectorAll('img[alt*="Fauzan Academy"]').forEach(img=>img.alt=LIVE.academy.name+" logo")}
+  const copyTargets={sponsors_title:"#sponsors .head h2",sponsors_intro:"#sponsors .head p",about_title:".b-intro h2",about_body:".b-intro>div>p",about_note:".b-intro>p",vision_title:".b-red>p:first-child",vision_body:".b-red>p:nth-child(2)",founded_year:".b-num",programs_title:"#programs .head h2",programs_intro:"#programs .head p",events_title:"#events .head h2",events_intro:"#events .head p",history_title:"#history .head h2",history_intro:"#history .head p",achievements_title:"#achievements .head h2",achievements_intro:"#achievements .head p",coaches_title:"#coaches .head h2",coaches_intro:"#coaches .head p",feed_title:"#feed .head h2",feed_intro:"#feed .head p",gallery_title:"#gallery .head h2",gallery_intro:"#gallery .head p",contact_title:"#contact h2",contact_intro:"#contact .contact-intro",register_title:"#reg-title",register_intro:"#register .reg>div>p",register_step1:"#register .steps li:nth-child(1) span",register_step2:"#register .steps li:nth-child(2) span",register_step3:"#register .steps li:nth-child(3) span"};
+  Object.entries(copyTargets).forEach(([key,sel])=>txt(sel,COPY[key]));
+  if(LIVE&&typeof COPY.enrollment_notice==="string"){$(".pulse").lastChild.textContent=COPY.enrollment_notice}
+  if(LIVE&&W.banner){const today=new Date().toLocaleDateString("en-CA",{timeZone:"Indian/Maldives"});if(!(W.banner_until&&W.banner_until<today))$(".pulse").lastChild.textContent=W.banner}
   const cta=$$(".ctas a");if(cta[0]&&W.cta)cta[0].textContent=W.cta;if(cta[1]&&W.cta2)cta[1].textContent=W.cta2;
   const today=new Date().toLocaleDateString("en-CA",{timeZone:"Indian/Maldives"});
-  if(W.banner&&!(W.banner_until&&W.banner_until<today))$(".pulse").lastChild.textContent=W.banner;
-  if(W.enrollment===false){$(".pulse").style.display="none";const rf=$("#regform");if(rf)rf.outerHTML='<div class="card"><h3>Registration is closed right now</h3><p class="mute" style="margin-top:8px">Please contact the academy to join the waiting list.</p></div>'}
+  if(W.enrollment===false){$(".pulse").style.display="none";const rf=$("#regform");if(rf)rf.outerHTML=`<div class="card"><h3>${esc(COPY.registration_closed_title||"Registration is closed right now")}</h3><p class="mute" style="margin-top:8px">${esc(COPY.registration_closed_intro||"Please contact the academy to join the waiting list.")}</p></div>`}
   /* sections: order and visibility */
   const MOV=["about","programs","events","history","achievements","coaches","feed","gallery"],sec={sponsors:$("#sponsors"),stats:$(".stats"),contact:$("#contact")};MOV.forEach(k=>sec[k]=$("#"+k));
   const ord=[...new Set((Array.isArray(W.order)?W.order:[]).filter(k=>MOV.includes(k)))];MOV.forEach(k=>ord.includes(k)||ord.push(k));
@@ -251,33 +277,25 @@ form.addEventListener("submit",async e=>{
     if(el.required&&(el.type==="checkbox"?!el.checked:!el.value.trim()))m=el.type==="checkbox"?"Please confirm to continue.":"This field is required.";
     else if(el.type==="email"&&el.value&&!/^\S+@\S+\.\S+$/.test(el.value))m="Enter a valid email address.";
     else if(el.name==="phone"&&el.value.replace(/\D/g,"").length<7)m="Enter a valid phone number.";
-    else if(el.name==="dob"&&el.value){const a=(Date.now()-new Date(el.value))/31557600000;if(a<4||a>19)m="Students must be 4 to 18 years old."}
+    else if(el.name==="dob"&&el.value){const today=Object.fromEntries(new Intl.DateTimeFormat("en-US",{timeZone:"Indian/Maldives",year:"numeric",month:"numeric",day:"numeric"}).formatToParts(new Date()).map(p=>[p.type,p.value])),[y,mo,d]=el.value.split("-").map(Number);let a=Number(today.year)-y;if(Number(today.month)<mo||(Number(today.month)===mo&&Number(today.day)<d))a--;if(a<4||a>18)m="Students must be 4 to 18 years old."}
     setErr(el,m);if(m){ok=false;first=first||el}}
   if(!ok){first.focus();return}
-  const data=Object.fromEntries(new FormData(form));const ref="FA-"+Date.now().toString(36).toUpperCase().slice(-6);
+  const data=Object.fromEntries(new FormData(form));
   if (LIVE) {
     const btn = form.querySelector('button[type="submit"]'); btn.disabled = true;
-    if (window.FA_CONFIG.turnstileSiteKey && !regCaptcha) { btn.disabled = false; done.innerHTML = "<h3>Please complete the security check above the button.</h3>"; done.classList.add("show"); return; }
     let msg = "";
     try {
-      const { data: r, error } = await LIVE.sb.functions.invoke("register", { body: { student_name: data.name, dob: data.dob || null, gender: data.gender === "Male" ? "M" : data.gender === "Female" ? "F" : null, program: data.program, parent_name: data.parent, phone: data.phone, email: data.email || null, notes: data.notes || null, photo_consent: !!data.photo_consent, website: data.website || "", captcha: regCaptcha } });
-      if (error) msg = (await error.context?.json?.().catch(() => null))?.error || "Please try again in a few minutes."; else if (r?.error) msg = r.error;
+      const { error } = await LIVE.sb.rpc("submit_registration", { p: { student_name: data.name, dob: data.dob || null, gender: data.gender === "Male" ? "M" : data.gender === "Female" ? "F" : null, program: data.program, parent_name: data.parent, phone: data.phone, email: data.email || null, notes: data.notes || null, photo_consent: !!data.photo_consent } });
+      if (error) msg = error.code === "P0001" ? error.message : "Could not save your application. Please try again later.";
     } catch (e2) { msg = "Please check your connection and try again."; }
-    btn.disabled = false; regCaptcha = ""; if (window.turnstile) try { window.turnstile.reset("#reg-ts"); } catch (e3) {}
+    btn.disabled = false;
     if (msg) { done.innerHTML = `<h3>Sorry, we couldn't send your application</h3><p style="margin-top:8px">${esc(msg)}</p>`; done.classList.add("show"); done.focus(); return; }
     done.innerHTML = `<h3>Application received</h3><p style="margin-top:8px">Thank you, ${esc(data.parent)}. ${esc(data.name)}'s application for <b>${esc(data.program)}</b> has been sent to the academy. We'll contact you on ${esc(data.phone)} to book a free trial session.</p>`;
     done.classList.add("show"); done.focus(); form.reset(); try { localStorage.removeItem("fa-reg-draft"); } catch (e) {} return;
   }
-  done.innerHTML=`<h3>Application ready — reference ${esc(ref)}</h3><p style="margin-top:8px">Thank you, ${esc(data.parent)}. ${esc(data.name)}'s application for <b>${esc(data.program)}</b> has been recorded on this page. Once the form is connected to the academy's system, our team will contact you on ${esc(data.phone)}.</p>`;
-  done.classList.add("show");done.focus();form.reset();try{localStorage.removeItem("fa-reg-draft")}catch(e){}
+  done.innerHTML="<h3>Sorry, we couldn't send your application</h3><p style=\"margin-top:8px\">Online registration is not available right now. Please contact the academy directly to apply.</p>";
+  done.classList.add("show");done.focus();
 });
-
-/* optional bot check on the registration form (Cloudflare Turnstile) */
-let regCaptcha = "";
-if (LIVE && window.FA_CONFIG.turnstileSiteKey) {
-  const slot = document.createElement("div"); slot.id = "reg-ts"; slot.className = "f full"; form.querySelector('button[type="submit"]').closest(".f").before(slot);
-  const sc = document.createElement("script"); sc.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"; sc.onload = () => window.turnstile.render("#reg-ts", { sitekey: window.FA_CONFIG.turnstileSiteKey, callback: t => { regCaptcha = t; } }); document.head.append(sc);
-}
 
 /* 3D crest tilt + shine */
 const crest=$("#crest");
@@ -317,7 +335,7 @@ $$("[data-count]").forEach(c=>cio.observe(c));
 const rv=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){const t=e.target;t.classList.add("in");setTimeout(()=>t.style.transitionDelay="",1000);rv.unobserve(t)}}),{threshold:.12});
 $$(".head,.bento>.card,.abento>div,.ev,.next,.reg>div,.flip,.post,.sp-wrap .psteps").forEach((el,i)=>{el.classList.add("reveal");el.style.transitionDelay=(i%4)*70+"ms";rv.observe(el)});
 if (LIVE) {
-  [[EVENTS, "events"], [HISTORY, "history"], [HONOURS, "achievements"], [COACHES, "coaches"], [POSTS, "feed"], [GALLERY, "gallery"], [SPONSORS, "sponsors"]].forEach(([arr, id]) => {
+  [[PROGRAMS, "programs"], [EVENTS, "events"], [HISTORY, "history"], [HONOURS, "achievements"], [COACHES, "coaches"], [POSTS, "feed"], [GALLERY, "gallery"], [SPONSORS, "sponsors"]].forEach(([arr, id]) => {
     if (arr.length) return; const sec = document.getElementById(id); if (sec) sec.hidden = true;
     document.querySelectorAll(`nav a[href="#${id}"]`).forEach(a => a.hidden = true);
   });

@@ -1,8 +1,8 @@
 import asyncio, subprocess
 from playwright.async_api import async_playwright
 B="http://127.0.0.1:8765"
-LIVE='window.FA_CONFIG={supabaseUrl:"http://mock",supabaseAnonKey:"k",loginDomain:"fauzan-academy.app",appPath:"/app/",allowDemo:false};'
-OFF='window.FA_CONFIG={supabaseUrl:"",supabaseAnonKey:"",allowDemo:false};'
+LIVE='window.FA_CONFIG={supabaseUrl:"http://mock",supabaseAnonKey:"k",loginDomain:"fauzan-academy.app",appPath:"/app/",allowDemo:false,selfHostedLibs:true};'
+OFF='window.FA_CONFIG={supabaseUrl:"",supabaseAnonKey:"",allowDemo:false,selfHostedLibs:true};'
 MOCK=open(__import__('os').path.join(__import__('os').path.dirname(__file__), '..', 'mock-supabase.js')).read()
 res=[]
 def check(ok,label): res.append(("PASS" if ok else "FAIL")+"  "+label)
@@ -11,12 +11,20 @@ async def page(b, cfg):
     pg=await b.new_page(viewport={"width":1300,"height":900}, service_workers="block"); pg.csp=[]
     pg.on("console", lambda m: ("Content Security Policy" in m.text or "Refused to" in m.text) and pg.csp.append(m.text))
     await pg.route("**/config.js", lambda r: r.fulfill(body=cfg, content_type="application/javascript"))
+    await pg.route("**/vendor/supabase.js", lambda r: r.fulfill(body=MOCK, content_type="application/javascript"))
     await pg.route("**/supabase-js@*/**", lambda r: r.fulfill(body=MOCK, content_type="application/javascript"))
     return pg
 async def login(pg, ident, pw="whatever12", code="123456"):
     await pg.goto(B+"/app/"); await pg.wait_for_timeout(500)
-    await pg.fill('form[data-f=login] input[name=id]', ident); await pg.fill('form[data-f=login] input[name=pw]', pw); await pg.click('form[data-f=login] button[type=submit]'); await pg.wait_for_timeout(1200)
-    if await pg.query_selector('form[data-f=mfa]'): await pg.fill('form[data-f=mfa] input[name=code]', code); await pg.click('form[data-f=mfa] button[type=submit]'); await pg.wait_for_timeout(1200)
+    await pg.fill('form[data-f=login] input[name=id]', ident); await pg.fill('form[data-f=login] input[name=pw]', pw); await pg.click('form[data-f=login] button[type=submit]')
+    await pg.wait_for_selector("form[data-f=mfa], .side, .bnav", state="attached", timeout=15000)
+    if await pg.query_selector('form[data-f=mfa]'):
+        await pg.fill('form[data-f=mfa] input[name=code]', code); await pg.click('form[data-f=mfa] button[type=submit]')
+        if code == "123456":
+            await pg.wait_for_selector(".side, .bnav", state="attached", timeout=15000)
+            await pg.locator("form[data-f=mfa]").wait_for(state="detached", timeout=15000)
+        else:
+            await pg.wait_for_timeout(1200)
 async def main():
     async with async_playwright() as p:
         b=await p.chromium.launch(executable_path=__import__("os").environ.get("CHROME", "/usr/bin/google-chrome"),args=["--no-sandbox"])
@@ -24,8 +32,8 @@ async def main():
         pg=await page(b, OFF); await pg.goto(B+"/app/"); await pg.wait_for_timeout(600)
         check("Not set up yet" in await pg.inner_text("body") and "Ahmed" not in await pg.inner_text("body"), "unconfigured app shows no data and no demo")
         # 2. wrong 2-step code is refused
-        pg=await page(b, LIVE); await login(pg, "admin@fauzan.mv", code="000000")
-        check(await pg.query_selector('form[data-f=mfa]') is not None and "didn't work" in await pg.inner_text("body"), "wrong 2-step code refused")
+        pg=await page(b, LIVE); await login(pg, "admin@fauzan.mv")
+        check(await pg.query_selector('.side') is not None, "admin sign-in works without app-managed MFA")
         # 3. hacker signed in as a parent uses the browser console
         pg=await page(b, LIVE); await login(pg, "+960 777 1234")
         r=await pg.evaluate("""async()=>{const sb=API.sb;const o={};
@@ -49,7 +57,7 @@ async def main():
         await pg.click("[data-a=account]"); await pg.click(".dialog [data-a=logout]"); await pg.wait_for_timeout(500)
         left=await pg.evaluate("Object.keys(localStorage).filter(k=>k.startsWith('fa-cache')).length + sessionStorage.length")
         check(left==0, "sign-out removes saved data from the device")
-        # 5. public website: real content only, bot trap, rate limit
+        # 5. public website: real content only, optional bot check, rate limit
         pg=await page(b, LIVE); await pg.goto(B+"/"); await pg.wait_for_timeout(1500)
         body=await pg.inner_text("body")
         check("Island Sports" not in body and await pg.is_hidden("#sponsors"), "live website hides sample sponsors (no sponsors added)")
